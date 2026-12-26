@@ -1,0 +1,13 @@
+# Model weights and generated artifacts (never commit large binaries)
+*.gguf
+models/
+artifacts/
+web/pocket.bin
+web/*.bin
+
+# Python caches
+__pycache__/
+*.pyc
+
+# Local tooling scratch
+.superpowers/
