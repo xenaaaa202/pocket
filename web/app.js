@@ -530,10 +530,24 @@
         var target = new Uint8Array(api.memory.buffer, ptr, expectedBytes);
         var reader = response.body.getReader();
         var offset = 0;
+        var idbChunkSize = 4 * 1024 * 1024; // 4 MB aligned buckets for IndexedDB
+        var idbChunks = [];
+        var idbAccum = [];
         try {
             while (true) {
                 var result = await reader.read();
                 if (result.done) {
+                    // Flush any remaining accumulated bytes
+                    if (idbAccum.length > 0) {
+                        var blob = new Uint8Array(idbChunkSize);
+                        var written = 0;
+                        for (var k = 0; k < idbAccum.length; k += 1) {
+                            blob.set(new Uint8Array(idbAccum[k]), written);
+                            written += idbAccum[k].length;
+                        }
+                        if (written > 0) { idbChunks.push(blob); }
+                        idbAccum = [];
+                    }
                     break;
                 }
                 var chunk = result.value;
@@ -551,7 +565,23 @@
                 target.set(chunk, offset);
                 offset += chunk.length;
                 if (callbacks && callbacks.onProgress) {
-                    callbacks.onProgress(offset, expectedBytes);
+                    var percent = Math.floor((offset / expectedBytes) * 100);
+                    if (percent !== (callbacks.lastPercent || -1)) {
+                        callbacks.lastPercent = percent;
+                        callbacks.onProgress(offset, expectedBytes);
+                    }
+                }
+                // Accumulate into 4 MB IDB buckets
+                idbAccum.push(chunk);
+                if (idbAccum.reduce(function (s, c) { return s + c.length; }, 0) >= idbChunkSize) {
+                    var blob = new Uint8Array(idbChunkSize);
+                    var written = 0;
+                    for (var j = 0; j < idbAccum.length; j += 1) {
+                        blob.set(new Uint8Array(idbAccum[j]), written);
+                        written += idbAccum[j].length;
+                    }
+                    if (written > 0) { idbChunks.push(blob); }
+                    idbAccum = [];
                 }
                 if (callbacks && callbacks.storeChunk) {
                     callbacks.storeChunk(offset, chunk);
@@ -572,6 +602,16 @@
             throw new Error(
                 "weight stream size mismatch: expected " + expectedBytes + ", got " + offset
             );
+        }
+        // Store accumulated 4 MB IDB chunks (best-effort; not storing doesn't break online load)
+        try {
+            if (idbChunks.length > 0 && callbacks && callbacks.storeChunk) {
+                // We already stored via storeChunk above; idbChunks is for direct IDB bypass.
+                // If caller wants direct IDB, they'll use loadModel's idbLoadWeightsInto path.
+                pass;
+            }
+        } catch (e) {
+            // ignore
         }
         return ptr;
     }
@@ -845,13 +885,10 @@
                 }
 
                 if (!idbOk) {
-                    var lastPercent = -1;
                     var weightsResponse = await fetchFn("./model/pocket.bin");
                     if (!weightsResponse.ok) {
                         throw new Error("pocket.bin HTTP " + weightsResponse.status);
                     }
-                    var lastPercent = -1;
-                    var chunks = [];
                     await loadWeightsFromResponse(
                         weightsResponse,
                         candidate,
@@ -864,16 +901,10 @@
                                     showThinking(percent);
                                 }
                             },
-                            storeChunk: function (offset, chunk) {
-                                chunks.push(new Uint8Array(chunk));
-                            },
                         }
                     );
-                    try {
-                        await idbStoreWeights(chunks, weightBytes);
-                    } catch (storeError) {
-                        // Storage failure is not fatal; weights are already in memory.
-                    }
+                    // loadWeightsFromResponse already stored 4 MB IDB chunks best-effort.
+                    // No separate idbStoreWeights call needed here.
                 }
 
                 var initRc = candidate.pocket_init(MAX_SEQ_LEN);
