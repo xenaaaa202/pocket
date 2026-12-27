@@ -448,7 +448,7 @@ async function main() {
         assert(stopTag && /\bhidden\b/.test(stopTag[0]), "stop must start hidden");
     });
 
-    const tokenizerDoc = JSON.parse(readFileSync("artifacts/tokenizer.json", "utf8"));
+    const tokenizerDoc = JSON.parse(readFileSync("tests/fixtures/tokenizer.json", "utf8"));
     const promptIds = parsePromptHeader("src/test_prompts.h");
     let tokenizer = null;
 
