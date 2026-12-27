@@ -538,6 +538,16 @@
             }
         }
 
+        function isNetworkError(error) {
+            var message = errorMessage(error);
+            return (
+                message.indexOf("Failed to fetch") !== -1 ||
+                message.indexOf("network") !== -1 ||
+                message.indexOf("offline") !== -1 ||
+                message.indexOf("net::") !== -1
+            );
+        }
+
         function showError(message) {
             statusEl.hidden = false;
             statusText.textContent = message;
@@ -637,7 +647,13 @@
                 loaded = false;
                 wasmApi = null;
                 tokenizer = null;
-                showError("Load failed: " + errorMessage(error));
+                if (isNetworkError(error)) {
+                    showError(
+                        "Offline — connect to LAN to stream pocket.bin."
+                    );
+                } else {
+                    showError("Load failed: " + errorMessage(error));
+                }
                 return false;
             } finally {
                 loading = false;
