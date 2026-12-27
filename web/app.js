@@ -4,6 +4,9 @@
     var MAX_SEQ_LEN = 256;
     var DEFAULT_VOCAB_SIZE = 49152;
     var WEIGHT_BYTES_FALLBACK = 103668480;
+    var IDB_CHUNK_SIZE = 4 * 1024 * 1024;
+    var IDB_DB_NAME = "POCKET";
+    var IDB_STORE_NAME = "weights";
     var EOS_TOKEN_ID = 2;
     var SYSTEM_PROMPT = "You are a helpful AI assistant named SmolLM, trained by Hugging Face";
     var DEFAULT_MAX_NEW_TOKENS = 128;
@@ -16,6 +19,94 @@
             remaining = 1;
         }
         return Math.min(DEFAULT_MAX_NEW_TOKENS, remaining);
+    }
+
+    function openWeightStore() {
+        var indexedDB = window.indexedDB || window.webkitIndexedDB;
+        if (!indexedDB) {
+            throw new Error("IndexedDB not supported");
+        }
+        var request = indexedDB.open(IDB_DB_NAME, 1);
+        return new Promise(function (resolve, reject) {
+            request.onerror = function () {
+                reject(new Error("IndexedDB open failed"));
+            };
+            request.onsuccess = function () {
+                var db = request.result;
+                if (!db.objectStoreNames.contains(IDB_STORE_NAME)) {
+                    reject(new Error("Weights store not initialized"));
+                    return;
+                }
+                var tx = db.transaction([IDB_STORE_NAME], "readonly");
+                resolve(tx.objectStore(IDB_STORE_NAME));
+            };
+            request.onupgradeneeded = function () {
+                var db = request.result;
+                if (!db.objectStoreNames.contains(IDB_STORE_NAME)) {
+                    db.createObjectStore(IDB_STORE_NAME, { keyPath: "id" });
+                }
+            };
+        });
+    }
+
+    function idbHasWeights() {
+        return openWeightStore().then(function (store) {
+            return new Promise(function (resolve, reject) {
+                var countReq = store.count();
+                countReq.onsuccess = function () {
+                    resolve(countReq.result > 0);
+                };
+                countReq.onerror = function () {
+                    reject(new Error("IndexedDB count failed"));
+                };
+            });
+        });
+    }
+
+    function idbLoadWeightsInto(memoryBuffer, ptr, totalBytes, callbacks) {
+        return openWeightStore().then(function (store) {
+            var view = new Uint8Array(memoryBuffer, ptr, totalBytes);
+            var key = 0;
+            var loaded = 0;
+            return new Promise(function (resolve, reject) {
+                function getNext() {
+                    var req = store.get(key);
+                    req.onsuccess = function () {
+                        var entry = req.result;
+                        if (!entry || !entry.chunk) {
+                            if (loaded !== totalBytes) {
+                                reject(
+                                    new Error(
+                                        "IndexedDB incomplete: " +
+                                            loaded +
+                                            " / " +
+                                            totalBytes
+                                    )
+                                );
+                                return;
+                            }
+                            if (callbacks && callbacks.onProgress) {
+                                callbacks.onProgress(loaded, totalBytes);
+                            }
+                            resolve();
+                            return;
+                        }
+                        var chunk = new Uint8Array(entry.chunk);
+                        view.set(chunk, loaded);
+                        loaded += chunk.byteLength;
+                        key += 1;
+                        if (callbacks && callbacks.onProgress) {
+                            callbacks.onProgress(loaded, totalBytes);
+                        }
+                        getNext();
+                    };
+                    req.onerror = function () {
+                        reject(new Error("IndexedDB read failed"));
+                    };
+                }
+                getNext();
+            });
+        });
     }
 
     function assert(condition, message) {
@@ -319,6 +410,105 @@
         return value;
     }
 
+    function openWeightStore(mode) {
+        if (mode !== "readonly" && mode !== "readwrite") {
+            mode = "readonly";
+        }
+        var indexedDB = window.indexedDB || window.webkitIndexedDB;
+        if (!indexedDB) {
+            throw new Error("IndexedDB not supported");
+        }
+        var request = indexedDB.open(IDB_DB_NAME, 1);
+        return new Promise(function (resolve, reject) {
+            request.onerror = function () {
+                reject(new Error("IndexedDB open failed"));
+            };
+            request.onsuccess = function () {
+                var db = request.result;
+                if (!db.objectStoreNames.contains(IDB_STORE_NAME)) {
+                    reject(new Error("Weights store not initialized"));
+                    return;
+                }
+                var tx = db.transaction([IDB_STORE_NAME], mode);
+                resolve(tx.objectStore(IDB_STORE_NAME));
+            };
+            request.onupgradeneeded = function () {
+                var db = request.result;
+                if (!db.objectStoreNames.contains(IDB_STORE_NAME)) {
+                    db.createObjectStore(IDB_STORE_NAME, { keyPath: "id" });
+                }
+            };
+        });
+    }
+
+    function idbStoreWeights(chunks, totalBytes) {
+        var indexedDB = window.indexedDB || window.webkitIndexedDB;
+        if (!indexedDB) {
+            throw new Error("IndexedDB not supported");
+        }
+        var request = indexedDB.open(IDB_DB_NAME, 1);
+        return new Promise(function (resolve, reject) {
+            request.onerror = function () {
+                reject(new Error("IndexedDB open failed"));
+            };
+            request.onupgradeneeded = function () {
+                var db = request.result;
+                if (!db.objectStoreNames.contains(IDB_STORE_NAME)) {
+                    db.createObjectStore(IDB_STORE_NAME, { keyPath: "id" });
+                }
+            };
+            request.onsuccess = function () {
+                var db = request.result;
+                var tx = db.transaction([IDB_STORE_NAME], "readwrite");
+                var store = tx.objectStore(IDB_STORE_NAME);
+                var pending = chunks.length;
+                var done = false;
+                var errorOccurred = null;
+                for (var i = 0; i < chunks.length; i += 1) {
+                    (function (index) {
+                        var entry = {
+                            id: index,
+                            chunk: new Uint8Array(chunks[index]),
+                            total_bytes: totalBytes,
+                        };
+                        var req = store.put(entry);
+                        req.onsuccess = function () {
+                            pending -= 1;
+                            if (pending === 0 && !done) {
+                                done = true;
+                                db.close();
+                                resolve();
+                            }
+                        };
+                        req.onerror = function () {
+                            if (!done) {
+                                done = true;
+                                errorOccurred = new Error(
+                                    "IndexedDB store failed at chunk " + index
+                                );
+                                db.close();
+                                reject(errorOccurred);
+                            }
+                        };
+                    })(i);
+                }
+                tx.onerror = function () {
+                    if (!done) {
+                        done = true;
+                        reject(new Error("IndexedDB transaction failed"));
+                    }
+                };
+                tx.oncomplete = function () {
+                    if (!done && !errorOccurred) {
+                        done = true;
+                        db.close();
+                        resolve();
+                    }
+                };
+            };
+        });
+    }
+
     async function loadWeightsFromResponse(response, api, expectedBytes, callbacks) {
         assert(response && response.ok, "weight download failed");
         assert(api && api.memory && api.memory.buffer, "Wasm API/memory missing");
@@ -362,6 +552,9 @@
                 offset += chunk.length;
                 if (callbacks && callbacks.onProgress) {
                     callbacks.onProgress(offset, expectedBytes);
+                }
+                if (callbacks && callbacks.storeChunk) {
+                    callbacks.storeChunk(offset, chunk);
                 }
             }
         } catch (error) {
@@ -614,24 +807,80 @@
                     }
                 }
 
-                var weightsResponse = await fetchFn("./model/pocket.bin");
-                if (!weightsResponse.ok) {
-                    throw new Error("pocket.bin HTTP " + weightsResponse.status);
+                var ptr = candidate.pocket_get_weights_buf(weightBytes) >>> 0;
+                if (ptr === 0) {
+                    throw new Error(
+                        "pocket_get_weights_buf rejected size " + weightBytes
+                    );
                 }
+                assert(
+                    ptr + weightBytes <= candidate.memory.buffer.byteLength,
+                    "weights buffer exceeds memory"
+                );
+
                 var lastPercent = -1;
-                await loadWeightsFromResponse(weightsResponse, candidate, weightBytes, {
-                    onProgress: function (done, total) {
-                        var percent = Math.floor((done / total) * 100);
-                        if (percent !== lastPercent) {
-                            lastPercent = percent;
-                            showThinking(percent);
+                var idbOk = false;
+                try {
+                    var hasWeights = await idbHasWeights();
+                    if (hasWeights) {
+                        await idbLoadWeightsInto(
+                            candidate.memory.buffer,
+                            ptr,
+                            weightBytes,
+                            {
+                                onProgress: function (done, total) {
+                                    var percent = Math.floor((done / total) * 100);
+                                    if (percent !== lastPercent) {
+                                        lastPercent = percent;
+                                        showThinking(percent);
+                                    }
+                                },
+                            }
+                        );
+                        idbOk = true;
+                    }
+                } catch (idbError) {
+                    // IndexedDB unavailable or incomplete; fall back to network.
+                    idbOk = false;
+                }
+
+                if (!idbOk) {
+                    var lastPercent = -1;
+                    var weightsResponse = await fetchFn("./model/pocket.bin");
+                    if (!weightsResponse.ok) {
+                        throw new Error("pocket.bin HTTP " + weightsResponse.status);
+                    }
+                    var lastPercent = -1;
+                    var chunks = [];
+                    await loadWeightsFromResponse(
+                        weightsResponse,
+                        candidate,
+                        weightBytes,
+                        {
+                            onProgress: function (done, total) {
+                                var percent = Math.floor((done / total) * 100);
+                                if (percent !== lastPercent) {
+                                    lastPercent = percent;
+                                    showThinking(percent);
+                                }
+                            },
+                            storeChunk: function (offset, chunk) {
+                                chunks.push(new Uint8Array(chunk));
+                            },
                         }
-                    },
-                });
+                    );
+                    try {
+                        await idbStoreWeights(chunks, weightBytes);
+                    } catch (storeError) {
+                        // Storage failure is not fatal; weights are already in memory.
+                    }
+                }
 
                 var initRc = candidate.pocket_init(MAX_SEQ_LEN);
                 if (initRc !== 0) {
-                    throw new Error("pocket_init(" + MAX_SEQ_LEN + ") failed with code " + initRc);
+                    throw new Error(
+                        "pocket_init(" + MAX_SEQ_LEN + ") failed with code " + initRc
+                    );
                 }
                 var tokenizerObject = createTokenizer(tokenizerDoc);
                 wasmApi = candidate;
