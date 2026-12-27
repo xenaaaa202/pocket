@@ -116,6 +116,51 @@
             40% { opacity: 1; }
         }
         #status-progress { color: #6f6f6f; }
+        .storage {
+            margin: 18px 0 0;
+            color: #8a8a8a;
+            font-size: 13px;
+            line-height: 1.5;
+        }
+        .storage-status {
+            display: block;
+            word-wrap: break-word;
+            overflow-wrap: break-word;
+        }
+        .storage-actions {
+            margin: 8px 0 0;
+            display: flex;
+            flex-wrap: wrap;
+        }
+        .storage-button {
+            margin: 0 10px 6px 0;
+            padding: 4px 8px;
+            border: 1px solid #444;
+            border-radius: 3px;
+            background: transparent;
+            color: #c8c8c8;
+            font: inherit;
+            font-size: 13px;
+            line-height: 1.4;
+            -webkit-appearance: none;
+            appearance: none;
+        }
+        .storage-button:disabled { opacity: 0.35; }
+        .file-button {
+            position: relative;
+            display: inline-block;
+            cursor: pointer;
+            overflow: hidden;
+        }
+        .file-input {
+            position: absolute;
+            left: 0;
+            top: 0;
+            width: 1px;
+            height: 1px;
+            opacity: 0;
+            overflow: hidden;
+        }
         .output {
             margin: 26px 0 0;
             color: #f2f2f2;
@@ -137,6 +182,14 @@
             <button id="stop-button" class="stop-button" type="button" hidden>stop</button>
         </form>
         <div id="status" class="status" role="status" aria-live="polite" hidden><span id="status-text"></span><span id="thinking-dots" class="dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span><span id="status-progress"></span></div>
+        <div class="storage">
+            <span id="storage-status" class="storage-status">Storage: Checking...</span>
+            <div class="storage-actions">
+                <button id="download-model-button" class="storage-button" type="button">Download / Re-sync model</button>
+                <button id="clear-button" class="storage-button" type="button">Clear local model</button>
+                <label class="storage-button file-button">Load from file<input id="file-input" class="file-input" type="file" accept=".bin,.gguf"></label>
+            </div>
+        </div>
         <pre id="output" class="output" aria-live="polite"></pre>
     </main>
     <script src="./app.js"></script>

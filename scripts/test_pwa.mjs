@@ -89,6 +89,277 @@ function createFakeResponse(chunks, contentLength) {
     };
 }
 
+function createError(name, message) {
+    const error = new Error(message || name);
+    error.name = name;
+    return error;
+}
+
+function cloneIdbEntry(record) {
+    const copy = { id: record.id };
+    if (record.chunk) {
+        copy.chunk = new Uint8Array(record.chunk);
+        copy.total_bytes = record.total_bytes;
+    }
+    if (record.manifest) {
+        copy.manifest = JSON.parse(JSON.stringify(record.manifest));
+    }
+    return copy;
+}
+
+function createFakeIndexedDB(options = {}) {
+    const databases = new Map();
+    const onPut = typeof options.onPut === "function" ? options.onPut : null;
+
+    function createTransaction(db, storeNames, mode) {
+        const tx = {
+            error: null,
+            oncomplete: null,
+            onerror: null,
+            onabort: null,
+            _active: true,
+            _pending: 0,
+            _scheduled: false,
+        };
+
+        tx._maybeComplete = function () {
+            if (!tx._active || tx._pending > 0 || tx._scheduled) {
+                return;
+            }
+            tx._scheduled = true;
+            queueMicrotask(function () {
+                tx._scheduled = false;
+                if (!tx._active || tx._pending > 0) {
+                    return;
+                }
+                tx._active = false;
+                if (typeof tx.oncomplete === "function") {
+                    tx.oncomplete({ target: tx });
+                }
+            });
+        };
+
+        tx._abortWith = function (error) {
+            if (!tx._active) {
+                return;
+            }
+            tx._active = false;
+            tx.error = error;
+            queueMicrotask(function () {
+                if (typeof tx.onerror === "function") {
+                    tx.onerror({ target: tx });
+                }
+                if (typeof tx.onabort === "function") {
+                    tx.onabort({ target: tx });
+                }
+            });
+        };
+
+        tx._request = function (execute) {
+            const req = {
+                result: undefined,
+                error: null,
+                onsuccess: null,
+                onerror: null,
+            };
+            tx._pending += 1;
+            queueMicrotask(function () {
+                if (!tx._active) {
+                    tx._pending -= 1;
+                    return;
+                }
+                let error = null;
+                let result;
+                try {
+                    result = execute();
+                } catch (caught) {
+                    error = caught;
+                }
+                tx._pending -= 1;
+                if (error) {
+                    req.error = error;
+                    if (typeof req.onerror === "function") {
+                        req.onerror({ target: req });
+                    }
+                    tx._abortWith(error);
+                    return;
+                }
+                req.result = result;
+                if (typeof req.onsuccess === "function") {
+                    req.onsuccess({ target: req });
+                }
+                tx._maybeComplete();
+            });
+            return req;
+        };
+
+        tx.objectStore = function (storeName) {
+            if (!db.stores.has(storeName)) {
+                throw createError("NotFoundError", "No store " + storeName);
+            }
+            const map = db.stores.get(storeName);
+            return {
+                get(key) {
+                    return tx._request(function () {
+                        const entry = map.get(key);
+                        return entry === undefined ? undefined : cloneIdbEntry(entry);
+                    });
+                },
+                count() {
+                    return tx._request(function () {
+                        return map.size;
+                    });
+                },
+                put(record) {
+                    return tx._request(function () {
+                        if (onPut) {
+                            onPut(storeName, record);
+                        }
+                        map.set(record.id, cloneIdbEntry(record));
+                        return record.id;
+                    });
+                },
+                clear() {
+                    return tx._request(function () {
+                        map.clear();
+                    });
+                },
+            };
+        };
+
+        queueMicrotask(function () {
+            tx._maybeComplete();
+        });
+        return tx;
+    }
+
+    function createDbRecord(name) {
+        const stores = new Map();
+        return {
+            name: name,
+            version: 0,
+            stores: stores,
+            objectStoreNames: {
+                contains(storeName) {
+                    return stores.has(storeName);
+                },
+            },
+            createObjectStore(storeName) {
+                if (!stores.has(storeName)) {
+                    stores.set(storeName, new Map());
+                }
+                return {};
+            },
+            transaction(storeNames, mode) {
+                for (const storeName of storeNames) {
+                    if (!stores.has(storeName)) {
+                        throw createError("NotFoundError", "No store " + storeName);
+                    }
+                }
+                return createTransaction(this, storeNames, mode);
+            },
+            close() {},
+            onversionchange: null,
+        };
+    }
+
+    const indexedDB = {
+        open(name, version) {
+            const req = {
+                result: null,
+                error: null,
+                oldVersion: 0,
+                transaction: null,
+                onsuccess: null,
+                onerror: null,
+                onupgradeneeded: null,
+                onblocked: null,
+            };
+            queueMicrotask(function () {
+                let db = databases.get(name);
+                const oldVersion = db ? db.version : 0;
+                if (!db) {
+                    db = createDbRecord(name);
+                    databases.set(name, db);
+                }
+                if (db._seeded) {
+                    delete db._seeded;
+                    db.transaction = function (storeNames, mode) {
+                        for (const storeName of storeNames) {
+                            if (!db.stores.has(storeName)) {
+                                throw createError("NotFoundError", "No store " + storeName);
+                            }
+                        }
+                        return createTransaction(db, storeNames, mode);
+                    };
+                }
+                req.result = db;
+                req.oldVersion = oldVersion;
+                if (version > db.version) {
+                    db.version = version;
+                    const upgradeDb = db;
+                    req.transaction = {
+                        objectStore(storeName) {
+                            const map = upgradeDb.stores.get(storeName);
+                            if (!map) {
+                                throw createError("NotFoundError", "No store " + storeName);
+                            }
+                            return {
+                                clear() {
+                                    map.clear();
+                                },
+                            };
+                        },
+                    };
+                    if (typeof req.onupgradeneeded === "function") {
+                        req.onupgradeneeded({ target: req });
+                    }
+                    req.transaction = null;
+                }
+                if (typeof req.onsuccess === "function") {
+                    req.onsuccess({ target: req });
+                }
+            });
+            return req;
+        },
+    };
+
+    return { indexedDB, databases };
+}
+
+function seedFakeDatabase(fake, name, version, seedStores) {
+    const stores = new Map();
+    for (const [storeName, entries] of Object.entries(seedStores)) {
+        const map = new Map();
+        for (const [key, value] of entries) {
+            map.set(key, value);
+        }
+        stores.set(storeName, map);
+    }
+    fake.databases.set(name, {
+        name: name,
+        version: version,
+        stores: stores,
+        _seeded: true,
+        objectStoreNames: {
+            contains(storeName) {
+                return stores.has(storeName);
+            },
+        },
+        createObjectStore(storeName) {
+            if (!stores.has(storeName)) {
+                stores.set(storeName, new Map());
+            }
+            return {};
+        },
+        transaction() {
+            throw new Error("seeded transaction not used");
+        },
+        close() {},
+        onversionchange: null,
+    });
+}
+
 function createFakeApi() {
     const buffer = new ArrayBuffer(64);
     const returnedPointers = [];
@@ -127,7 +398,7 @@ async function main() {
         assertEqual(App.maxNewTokensForPrompt(256), 1, "256-token prompt");
     });
 
-    await test("minimal POCKET markup has only prompt, status, stop and output controls", async () => {
+    await test("minimal POCKET markup has prompt, status, stop, storage controls and output", async () => {
         const html = readFileSync("web/index.html", "utf8");
         for (const id of [
             "status",
@@ -137,12 +408,19 @@ async function main() {
             "prompt-form",
             "prompt-input",
             "stop-button",
+            "storage-status",
+            "download-model-button",
+            "clear-button",
+            "file-input",
             "output",
         ]) {
             assert(html.indexOf(`id="${id}"`) !== -1, `missing id ${id}`);
         }
         assert(html.indexOf("load-button") === -1, "load-button must be removed");
         assert(html.indexOf("generate-button") === -1, "generate-button must be removed");
+        const fileTag = html.match(/<input[^>]*id="file-input"[^>]*>/);
+        assert(fileTag && /type="file"/.test(fileTag[0]), "file-input must be type=file");
+        assert(fileTag && /accept="[^"]*\.bin/.test(fileTag[0]), "file-input must accept .bin");
         const statusTag = html.match(/<[^>]*id="status"[^>]*>/);
         const stopTag = html.match(/<[^>]*id="stop-button"[^>]*>/);
         assert(statusTag && /\bhidden\b/.test(statusTag[0]), "status must start hidden");
@@ -434,6 +712,234 @@ async function main() {
         assertArrayEqual(result.generated, [1, 1, 1], "generated capped");
         assertEqual(result.stopReason, "max_tokens", "stopReason");
         assertArrayEqual(calls, [[10, 0], [1, 1], [1, 2]], "evals stop before last token");
+    });
+
+    await test("weight chunk plan splits 103,668,480 bytes into 25 chunks (24 x 4 MiB + final 3,005,184 bytes)", async () => {
+        const manifest = App.buildWeightManifest(103668480, App.IDB_CHUNK_SIZE);
+        assertEqual(App.IDB_CHUNK_SIZE, 4194304, "4 MiB chunk size");
+        assertEqual(manifest.totalBytes, 103668480, "manifest totalBytes");
+        assertEqual(manifest.chunkSize, 4194304, "manifest chunkSize");
+        assertEqual(manifest.chunkCount, 25, "manifest chunkCount");
+        assertEqual(manifest.version, 1, "manifest version");
+        assertEqual(App.validateStoredManifest(manifest, 103668480), null, "manifest valid");
+        const plan = App.planWeightChunks(103668480, 4194304);
+        assertEqual(plan.length, 25, "plan length");
+        for (let i = 0; i < 24; i += 1) {
+            assertEqual(plan[i].index, i, `plan[${i}].index`);
+            assertEqual(plan[i].offset, i * 4194304, `plan[${i}].offset`);
+            assertEqual(plan[i].length, 4194304, `plan[${i}].length`);
+        }
+        assertEqual(plan[24].offset, 24 * 4194304, "final chunk offset");
+        assertEqual(plan[24].length, 103668480 - 24 * 4194304, "final chunk length");
+        assertEqual(plan[24].length, 3005184, "final chunk exact bytes");
+        let sum = 0;
+        for (const chunk of plan) {
+            sum += chunk.length;
+        }
+        assertEqual(sum, 103668480, "chunk length sum");
+        assertEqual(
+            App.formatStorageStatus({ status: "local", manifest }),
+            "Storage: Local (103.7 MB, 25 chunks)",
+            "local storage label",
+        );
+        assert(
+            App.validateStoredManifest(
+                { totalBytes: 103668480, chunkSize: 4194304, chunkCount: 26, version: 1 },
+                103668480,
+            ) !== null,
+            "wrong chunkCount must be invalid",
+        );
+    });
+
+    await test("IndexedDB writer streams 4 MB buckets, stores manifest, and reloads byte-exact", async () => {
+        const fake = createFakeIndexedDB();
+        globalThis.indexedDB = fake.indexedDB;
+        try {
+            const writer = App.createWeightWriter(10, 4, {});
+            const startState = await writer.start();
+            assertEqual(startState.status, "partial", "start not yet complete");
+            const incoming = [
+                new Uint8Array([1, 2, 3]),
+                new Uint8Array([4, 5, 6]),
+                new Uint8Array([7, 8]),
+                new Uint8Array([9, 10]),
+            ];
+            for (const chunk of incoming) {
+                await writer.push(new Uint8Array(chunk));
+            }
+            const state = await writer.finish();
+            assertEqual(state.status, "local", "finish state");
+            assertEqual(state.storedChunkCount, 3, "stored chunk count");
+            assertEqual(state.storedBytes, 10, "stored byte sum");
+
+            const checked = await App.idbCheckWeights(10);
+            assertEqual(checked.status, "local", "check state");
+            assertEqual(checked.storedChunkCount, 3, "checked chunk count");
+            assertEqual(checked.storedBytes, 10, "checked byte sum");
+            assertEqual(checked.manifest.chunkCount, 3, "checked manifest");
+
+            const memory = new ArrayBuffer(64);
+            const loaded = await App.idbLoadWeightsInto(memory, 8, 10, {});
+            assertEqual(loaded.status, "local", "load state");
+            assertEqual(loaded.storedBytes, 10, "loaded byte sum");
+            assertArrayEqual(
+                new Uint8Array(memory, 8, 10),
+                [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+                "reloaded weight bytes",
+            );
+
+            const db = fake.databases.get("POCKET");
+            const weights = db.stores.get("weights");
+            assertEqual(weights.get(0).chunk.byteLength, 4, "bucket 0 length");
+            assertEqual(weights.get(1).chunk.byteLength, 4, "bucket 1 length");
+            assertEqual(weights.get(2).chunk.byteLength, 2, "bucket 2 length");
+            const meta = db.stores.get("meta");
+            assertEqual(meta.get("manifest").manifest.chunkCount, 3, "stored manifest chunkCount");
+        } finally {
+            delete globalThis.indexedDB;
+        }
+    });
+
+    await test("partial and corrupt IndexedDB stores are detected, wiped, and reported", async () => {
+        const fake = createFakeIndexedDB();
+        globalThis.indexedDB = fake.indexedDB;
+        try {
+            const manifest = App.buildWeightManifest(10, 4);
+            await App.idbWipeWeights();
+            const db = fake.databases.get("POCKET");
+            const weights = db.stores.get("weights");
+            const meta = db.stores.get("meta");
+
+            weights.set(0, { id: 0, chunk: new Uint8Array([1, 2, 3, 4]), total_bytes: 10 });
+            const missingManifest = await App.idbCheckWeights(10);
+            assertEqual(missingManifest.status, "partial", "missing manifest state");
+            assert(/missing manifest/.test(missingManifest.reason), "missing manifest reason");
+            assertEqual(missingManifest.wiped, true, "missing manifest wiped");
+            assertEqual(weights.size, 0, "orphan chunks cleared");
+            assertEqual(meta.size, 0, "meta cleared");
+
+            meta.set("manifest", { id: "manifest", manifest });
+            weights.set(0, { id: 0, chunk: new Uint8Array([1, 2, 3, 4]), total_bytes: 10 });
+            const partial = await App.idbCheckWeights(10);
+            assertEqual(partial.status, "partial", "partial state");
+            assert(/chunk count 1 != 3/.test(partial.reason), "partial reason");
+            assertEqual(partial.wiped, true, "partial wiped");
+            assertEqual(weights.size, 0, "partial chunks cleared");
+            assertEqual(meta.size, 0, "partial meta cleared");
+
+            meta.set("manifest", { id: "manifest", manifest });
+            weights.set(0, { id: 0, chunk: new Uint8Array([1, 2, 3, 4]), total_bytes: 10 });
+            weights.set(1, { id: 1, chunk: new Uint8Array([5, 6, 7]), total_bytes: 10 });
+            weights.set(2, { id: 2, chunk: new Uint8Array([8, 9]), total_bytes: 10 });
+            const corrupt = await App.idbCheckWeights(10);
+            assertEqual(corrupt.status, "partial", "corrupt length state");
+            assert(/chunk 1 length 3 != 4/.test(corrupt.reason), "corrupt length reason");
+            assertEqual(corrupt.wiped, true, "corrupt wiped");
+            assertEqual(weights.size, 0, "corrupt chunks cleared");
+
+            meta.set("manifest", { id: "manifest", manifest });
+            weights.set(0, { id: 0, chunk: new Uint8Array([1, 2, 3, 4]), total_bytes: 10 });
+            weights.set(1, { id: 1, chunk: new Uint8Array([5, 6, 7]), total_bytes: 10 });
+            weights.set(2, { id: 2, chunk: new Uint8Array([8, 9]), total_bytes: 10 });
+            const memory = new ArrayBuffer(64);
+            const load = await App.idbLoadWeightsInto(memory, 8, 10, {});
+            assertEqual(load.status, "partial", "load corrupt state");
+            assert(/corrupt chunk 1/.test(load.reason), "load corrupt reason");
+            assertEqual(load.wiped, true, "load corrupt wiped");
+            assertEqual(weights.size, 0, "load corrupt chunks cleared");
+            assertEqual(meta.size, 0, "load corrupt meta cleared");
+        } finally {
+            delete globalThis.indexedDB;
+        }
+    });
+
+    await test("QuotaExceededError surfaces RAM-only status and wipes partial writes", async () => {
+        const fake = createFakeIndexedDB({
+            onPut(storeName, record) {
+                if (storeName === "weights" && record.id === 1) {
+                    throw createError("QuotaExceededError", "quota exceeded");
+                }
+            },
+        });
+        globalThis.indexedDB = fake.indexedDB;
+        try {
+            const writer = App.createWeightWriter(10000000, App.IDB_CHUNK_SIZE, {});
+            await writer.start();
+            await writer.push(new Uint8Array(4194304));
+            await writer.push(new Uint8Array(4194304));
+            const state = await writer.getState();
+            assertEqual(state.status, "ram-only", "quota state");
+            assertEqual(state.errorName, "QuotaExceededError", "quota error name");
+            assertEqual(state.storedBytes, 4194304, "bytes stored before quota failure");
+            assertEqual(
+                App.formatStorageStatus(state),
+                "Storage: RAM-only (IDB failed: QuotaExceededError at 4.2/10.0 MB)",
+                "quota UI status text",
+            );
+            const db = fake.databases.get("POCKET");
+            assertEqual(db.stores.get("weights").size, 0, "partial chunks wiped on quota error");
+            assertEqual(db.stores.get("meta").size, 0, "meta wiped on quota error");
+            const after = await App.idbCheckWeights(10000000);
+            assertEqual(after.status, "missing", "store clean after quota error");
+        } finally {
+            delete globalThis.indexedDB;
+        }
+    });
+
+    await test("old v1 IndexedDB schema without manifest is upgraded and stale chunks wiped", async () => {
+        const fake = createFakeIndexedDB();
+        seedFakeDatabase(fake, "POCKET", 1, {
+            weights: [[0, { id: 0, chunk: new Uint8Array([1, 2, 3, 4]), total_bytes: 10 }]],
+        });
+        globalThis.indexedDB = fake.indexedDB;
+        try {
+            const state = await App.idbCheckWeights(10);
+            assertEqual(state.status, "missing", "upgraded store is empty");
+            const db = fake.databases.get("POCKET");
+            assertEqual(db.version, 2, "database version upgraded");
+            assert(db.stores.has("meta"), "meta store created");
+            assertEqual(db.stores.get("weights").size, 0, "old chunks cleared on upgrade");
+        } finally {
+            delete globalThis.indexedDB;
+        }
+    });
+
+    await test("missing IndexedDB surfaces RAM-only NotSupportedError", async () => {
+        delete globalThis.indexedDB;
+        const writer = App.createWeightWriter(10, 4, {});
+        const state = await writer.start();
+        assertEqual(state.status, "ram-only", "no-IDB state");
+        assertEqual(state.errorName, "NotSupportedError", "no-IDB error name");
+        assert(
+            App.formatStorageStatus(state).indexOf("Storage: RAM-only (IDB failed: NotSupportedError") === 0,
+            "no-IDB status label",
+        );
+    });
+
+    await test("weights loader forwards each chunk to async onChunk", async () => {
+        const fake = createFakeApi();
+        const seen = [];
+        const chunks = [new Uint8Array([1, 2, 3]), new Uint8Array([4, 5, 6, 7, 8])];
+        await App.loadWeightsFromResponse(createFakeResponse(chunks, 8), fake.api, 8, {
+            onChunk(chunk) {
+                return Promise.resolve().then(function () {
+                    seen.push(Array.from(chunk));
+                });
+            },
+        });
+        assertArrayEqual(seen, [[1, 2, 3], [4, 5, 6, 7, 8]], "forwarded chunks");
+    });
+
+    await test("service worker caches shell only and never pocket.bin", async () => {
+        const sw = readFileSync("web/sw.js", "utf8");
+        const shellList = sw.match(/var SHELL_FILES = \[([\s\S]*?)\];/);
+        assert(shellList, "SHELL_FILES missing");
+        assert(shellList[1].indexOf("pocket.wasm") !== -1, "pocket.wasm must be cached");
+        assert(shellList[1].indexOf("app.js") !== -1, "app.js must be cached");
+        assert(shellList[1].indexOf("pocket.bin") === -1, "pocket.bin must NOT be in SHELL_FILES");
+        assert(/CACHE_NAME = "pocket-shell-v3"/.test(sw), "cache version bumped to v3");
+        assert(/index\.html/.test(sw), "index.html cached");
+        assert(/\/pocket\.bin|slice\(-10\) === "pocket\.bin"/.test(sw), "pocket.bin bypass present");
     });
 
     console.log(`PWA TEST SUMMARY: ${passes} passed, ${failures} failed`);
