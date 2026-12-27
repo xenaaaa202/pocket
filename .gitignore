@@ -2,8 +2,20 @@
 *.gguf
 models/
 artifacts/
+web/model/
 web/pocket.bin
 web/*.bin
+
+# Local TLS CA / server certs and mobileconfig (never commit private keys)
+certs/
+*.mobileconfig
+
+# Local scratch reports / notes
+notes/
+report_*.md
+POCKET_PROJECT_REPORT.md
+git-setup-sync-status.md
+docs/superpowers/
 
 # Python caches
 __pycache__/
@@ -11,6 +23,3 @@ __pycache__/
 
 # Local tooling scratch
 .superpowers/
-
-# Local TLS CA / server certs (never commit private keys)
-certs/

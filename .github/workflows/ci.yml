@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: PWA unit and regression tests
+        run: deno run --allow-read scripts/test_pwa.mjs
+
+      - name: ES2017 compatibility scan
+        run: ./scripts/check_es2017.sh
+
+      - name: Wasm smoke gate
+        run: deno run --allow-read scripts/smoke_wasm.mjs web/pocket.wasm
+
+      # parity_wasm.mjs requires artifacts/pocket.bin (103 MB, not committed).
+      # Run it locally after packing the model:
+      #   deno run --allow-read scripts/parity_wasm.mjs
