@@ -164,6 +164,8 @@
             font: inherit;
             font-size: 13px;
             line-height: 1.4;
+            text-decoration: none;
+            cursor: pointer;
             -webkit-appearance: none;
             appearance: none;
         }
@@ -207,9 +209,9 @@
         <div class="storage">
             <span id="storage-status" class="storage-status">Storage: Checking...</span>
             <div class="storage-actions">
-                <button id="download-model-button" class="storage-button" type="button">Download / Re-sync model</button>
+                <a id="download-model-button" class="storage-button" href="./model/pocket.bin" download="pocket.bin">Download model to Files</a>
                 <button id="clear-button" class="storage-button" type="button">Clear local model</button>
-                <label class="storage-button file-button">Load from file<input id="file-input" class="file-input" type="file" accept=".bin,.gguf"></label>
+                <label class="storage-button file-button">Load from file<input id="file-input" class="file-input" type="file" accept=".bin,.gguf,application/octet-stream,*/*"></label>
                 <button id="reload-app-button" class="storage-button" type="button">Reload app</button>
             </div>
             <div class="build-row">

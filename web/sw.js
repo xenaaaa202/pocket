@@ -1,6 +1,6 @@
 "use strict";
 
-var CACHE_NAME = "pocket-shell-v6";
+var CACHE_NAME = "pocket-shell-v7";
 var SHELL_FILES = [
     "./",
     "./index.html",

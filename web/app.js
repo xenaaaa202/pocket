@@ -12,8 +12,8 @@
     var IDB_MANIFEST_ID = "manifest";
     var IDB_MANIFEST_VERSION = 2;
     var MEGABYTE = 1000000;
-    var APP_VERSION = "v6";
-    var SHELL_CACHE_NAME = "pocket-shell-v6";
+    var APP_VERSION = "v7";
+    var SHELL_CACHE_NAME = "pocket-shell-v7";
     var FNV_OFFSET = 2166136261;
     var FNV_PRIME = 16777619;
     var UINT32_MAX = 4294967295;
@@ -1700,11 +1700,15 @@
             );
         }
 
-        function showError(message) {
+        function showMessage(message) {
             statusEl.hidden = false;
             statusText.textContent = message;
             thinkingDots.hidden = true;
             statusProgress.textContent = "";
+        }
+
+        function showError(message) {
+            showMessage(message);
         }
 
         function clearStatus() {
@@ -1720,6 +1724,11 @@
             stopButton.hidden = !generating || cancelled;
             stopButton.disabled = !generating || cancelled;
             if (downloadButton) {
+                if (busy) {
+                    downloadButton.setAttribute("aria-disabled", "true");
+                } else {
+                    downloadButton.removeAttribute("aria-disabled");
+                }
                 downloadButton.disabled = busy;
             }
             if (clearButton) {
@@ -2222,16 +2231,16 @@
             updateControls();
         });
         if (downloadButton) {
-            downloadButton.addEventListener("click", function () {
+            downloadButton.addEventListener("click", function (event) {
                 if (loading || generating) {
+                    if (event && event.preventDefault) {
+                        event.preventDefault();
+                    }
                     return;
                 }
-                if (loaded && wasmApi) {
-                    resyncWeightsOnly();
-                } else {
-                    clearLoadedState();
-                    loadModel({ resync: true });
-                }
+                showMessage(
+                    "Downloading pocket.bin — save it in Files, then tap Load from file."
+                );
             });
         }
         if (clearButton) {

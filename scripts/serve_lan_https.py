@@ -55,7 +55,22 @@ class ReuseTCPServer(socketserver.TCPServer):
     allow_reuse_address = True
 
 
-with ReuseTCPServer((HOST, PORT), http.server.SimpleHTTPRequestHandler) as httpd:
+class PocketHTTPSHandler(http.server.SimpleHTTPRequestHandler):
+    def guess_type(self, path):
+        if str(path).lower().endswith(".bin"):
+            return "application/octet-stream"
+        return super().guess_type(path)
+
+    def end_headers(self):
+        route = self.path.split("?", 1)[0]
+        if route == "/model/pocket.bin":
+            self.send_header(
+                "Content-Disposition", 'attachment; filename="pocket.bin"'
+            )
+        super().end_headers()
+
+
+with ReuseTCPServer((HOST, PORT), PocketHTTPSHandler) as httpd:
     httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
     try:
         httpd.serve_forever()

@@ -26,7 +26,7 @@ The target is an iPhone 6 on iOS 12.5.8 — no Wasm SIMD, no `SharedArrayBuffer`
 - Scalar C transformer engine with RMSNorm, RoPE, GQA + KV cache, SwiGLU MLP, and on-the-fly dequantization
 - Streaming model loader into pre-allocated Wasm linear memory (no full copy in JS)
 - IndexedDB persistence with checksum validation and corrupt-store detection
-- Fallbacks: network streaming, **Load from file** (`pocket.bin` from Files app), and RAM-only status if IndexedDB fails
+- Primary offline path: **Download model to Files** (`Content-Disposition: attachment`), then **Load from file** (`pocket.bin` from the Files app); network streaming and RAM-only status remain available as fallbacks
 - Diagnostics: build/SW/cache line, storage status, and load provenance (`path=idb|net|file`, pointer, first 4 bytes, nonzero byte count)
 
 ---
@@ -180,22 +180,22 @@ https://<LAN_IP>:8443/
 Check the build/status line under the controls:
 
 ```text
-Build v6 / pocket-shell-v6 · https://<LAN_IP>:8443 · SW active (controlled) · caches pocket-shell-v6
+Build v7 / pocket-shell-v7 · https://<LAN_IP>:8443 · SW active (controlled) · caches pocket-shell-v7
 ```
 
-If it does not show `SW active (controlled)` and `caches pocket-shell-v6`, refresh once and wait a couple seconds.
+If it does not show `SW active (controlled)` and `caches pocket-shell-v7`, refresh once and wait a couple seconds.
 
-### 6. Install to Home Screen and make it offline
+### 6. Download the model to iPhone Files, then load it from file
 
 1. Safari → **Share → Add to Home Screen** from the HTTPS page.
-2. Open the **new** Home Screen icon while the laptop server is reachable.
-3. Tap **Download / Re-sync model** and wait for:
-   `Storage: Local (103.7 MB, 25 chunks)`
-4. Prompt `hey` once to confirm a coherent reply and the diagnostic line:
-   `Load: path=idb ptr=71232 first4=3219d60d nz=...`
-5. Force-close POCKET, turn **Airplane Mode ON**, reboot the iPhone, open the same Home Screen icon, and prompt again. It should load from IDB and answer with no network.
+2. Open the **new** Home Screen icon (or the HTTPS page in Safari) while the laptop server is reachable.
+3. Tap **Download model to Files** (an ordinary link to `./model/pocket.bin`; the server sends `Content-Disposition: attachment; filename="pocket.bin"` and `application/octet-stream`). Let the ~103.7 MB download finish and save `pocket.bin` somewhere visible in the iPhone **Files** app, such as **On My iPhone → Downloads**. If Safari does not offer a save panel automatically, long-press the link and choose the download/save option offered by that iOS build.
+4. Back in POCKET, tap **Load from file** and pick `pocket.bin`. Wait for `Ready`; the diagnostic line should show `Load: path=file ...`.
+5. Optional convenience: the loader also writes the loaded model into IndexedDB (if it fits), so a later launch can try `Storage: Local (103.7 MB, 25 chunks)` automatically. The Files copy remains the independent backup.
 
-> **iOS 12.5.8 persistence is best-effort, not guaranteed.** Safari keeps PWA shell files in Cache Storage and `pocket.bin` chunks in IndexedDB inside a sandboxed per-origin browser vault — not as ordinary files in the Files app or a permanent app partition. iOS can evict either or both after idle/charging periods, storage pressure, Safari data clearing, or the 7-day script-writable-storage policy. A passing Airplane Mode test right after install does not prove retention later. Check **Settings → Safari → Advanced → Website Data** for the origin; if it is gone, re-sync online from the HTTPS page (or transfer `pocket.bin` to the device yourself and use **Load from file**). Do not keep duplicate Home Screen icons from older origins/ports.
+> **iOS 12.5.8 caveat:** iOS 12 Safari does not have the modern iOS 13+ Safari download manager. If a direct tap does not hand `pocket.bin` to Files, you must transfer the file to the iPhone another way (for example an app with Files integration / Finder or iTunes file sharing / a local transfer app) and then use **Load from file**. The HTML/JS/Wasm shell still comes from Service Worker Cache Storage on `https://<LAN_IP>:8443`; iOS does not let a Home Screen PWA run directly from a loose HTML file in Files.
+>
+> **Persistence is best-effort, not guaranteed.** Safari keeps PWA shell files in Cache Storage inside a sandboxed per-origin browser vault (and any IndexedDB copy in the browser vault too). iOS can evict either after idle/charging periods, storage pressure, Safari data clearing, or the 7-day script-writable-storage policy. A passing Airplane Mode test right after install does not prove retention later. Check **Settings → Safari → Advanced → Website Data** for the origin; if the shell was evicted, reconnect to the LAN once to reload the shell, then tap **Load from file** to use `pocket.bin` from Files without re-downloading it. Do not keep duplicate Home Screen icons from older origins/ports.
 >
 > Important: the model is stored per **origin** (scheme + host + port). `http://<LAN_IP>:8000` and `https://<LAN_IP>:8443` have separate storage. Always launch the icon created from the HTTPS page. The old HTTP icon cannot use the Service Worker.
 
@@ -233,9 +233,9 @@ The GitHub Actions workflow runs the first three checks. Parity is artifact-gate
 
 ### UI controls
 
-- **Download / Re-sync model** — streams model into live Wasm memory + IndexedDB (invalidates stale state on failure).
+- **Download model to Files** — ordinary attachment download of `./model/pocket.bin` so the model can be saved in the iPhone Files app.
 - **Clear local model** — wipes IndexedDB weights and resets loaded Wasm state so a fresh sync is required.
-- **Load from file** — fallback that reads `pocket.bin` from the Files app into memory and attempts to persist it to IDB.
+- **Load from file** — reads `pocket.bin` from the Files app directly into Wasm memory (`path=file`) and also attempts to persist it to IDB for convenience.
 - **Reload app** — refreshes the page / updates the Service Worker registration.
 
 ---
@@ -244,7 +244,7 @@ The GitHub Actions workflow runs the first three checks. Parity is artifact-gate
 
 - **Context:** `MAX_SEQ_LEN = 256`; default max new tokens `128` (clamped by remaining context). The 512-token / 768-context experiment is parked because of iPhone 6 1 GB RAM / jetsam risk.
 - **Sampling:** greedy argmax only (no temperature/top-k UI yet).
-- **iOS storage is best-effort:** IndexedDB and Service Worker Cache Storage can be evicted independently under storage pressure, idle/charging periods, Safari data clearing, or iOS script-writable-storage expiry. `Load from file` only works if `pocket.bin` has first been copied onto the iPhone into a Files-visible location. Re-sync online from the HTTPS page if storage was cleared.
+- **iOS storage is best-effort:** IndexedDB and Service Worker Cache Storage can be evicted independently under storage pressure, idle/charging periods, Safari data clearing, or iOS script-writable-storage expiry. Keep `pocket.bin` in the Files app and use **Load from file**, which does not need IndexedDB for the current session. If the Service Worker shell cache itself was evicted, reconnect to the LAN once to reload the shell; a Home Screen PWA cannot be launched from a loose HTML file in Files.
 - **Origin-bound:** model + dedicated shell cache are tied to the exact HTTPS origin (including LAN IP). Changing IP or regenerating certs requires reinstalling the Home Screen icon / re-trusting the CA; offline use of an already-installed icon keeps working only while iOS retains that origin's browser storage.
 - **Service Worker install:** install fetches every shell asset before writing the cache and aborts on a missing/non-2xx asset, so a partial shell is not silently activated.
 - **Device age:** iPhone 6 CPU is slow; generation is usable but not fast.

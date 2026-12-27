@@ -43,13 +43,29 @@ print(f"Serving {WEB} at http://{HOST}:{PORT}/")
 
 os.chdir(WEB)
 
-handler = http.server.SimpleHTTPRequestHandler
+class ReuseTCPServer(socketserver.TCPServer):
+    allow_reuse_address = True
+
+
+class PocketHTTPHandler(http.server.SimpleHTTPRequestHandler):
+    def guess_type(self, path):
+        if str(path).lower().endswith(".bin"):
+            return "application/octet-stream"
+        return super().guess_type(path)
+
+    def end_headers(self):
+        route = self.path.split("?", 1)[0]
+        if route == "/model/pocket.bin":
+            self.send_header(
+                "Content-Disposition", 'attachment; filename="pocket.bin"'
+            )
+        super().end_headers()
+
+
+handler = PocketHTTPHandler
 handler.extensions_map[".mobileconfig"] = "application/x-apple-aspen-config"
 handler.extensions_map[".crt"] = "application/x-x509-ca-cert"
 handler.extensions_map[".pem"] = "application/x-pem-file"
-
-class ReuseTCPServer(socketserver.TCPServer):
-    allow_reuse_address = True
 
 
 with ReuseTCPServer((HOST, PORT), handler) as httpd:
