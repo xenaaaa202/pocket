@@ -195,6 +195,8 @@ If it does not show `SW active (controlled)` and `caches pocket-shell-v6`, refre
    `Load: path=idb ptr=71232 first4=3219d60d nz=...`
 5. Force-close POCKET, turn **Airplane Mode ON**, reboot the iPhone, open the same Home Screen icon, and prompt again. It should load from IDB and answer with no network.
 
+> **iOS 12.5.8 persistence is best-effort, not guaranteed.** Safari keeps PWA shell files in Cache Storage and `pocket.bin` chunks in IndexedDB inside a sandboxed per-origin browser vault — not as ordinary files in the Files app or a permanent app partition. iOS can evict either or both after idle/charging periods, storage pressure, Safari data clearing, or the 7-day script-writable-storage policy. A passing Airplane Mode test right after install does not prove retention later. Check **Settings → Safari → Advanced → Website Data** for the origin; if it is gone, re-sync online from the HTTPS page (or transfer `pocket.bin` to the device yourself and use **Load from file**). Do not keep duplicate Home Screen icons from older origins/ports.
+>
 > Important: the model is stored per **origin** (scheme + host + port). `http://<LAN_IP>:8000` and `https://<LAN_IP>:8443` have separate storage. Always launch the icon created from the HTTPS page. The old HTTP icon cannot use the Service Worker.
 
 ---
@@ -242,8 +244,9 @@ The GitHub Actions workflow runs the first three checks. Parity is artifact-gate
 
 - **Context:** `MAX_SEQ_LEN = 256`; default max new tokens `128` (clamped by remaining context). The 512-token / 768-context experiment is parked because of iPhone 6 1 GB RAM / jetsam risk.
 - **Sampling:** greedy argmax only (no temperature/top-k UI yet).
-- **iOS storage:** IndexedDB can be evicted under storage pressure or Safari data clearing. Keep a backup copy of `pocket.bin`; in that case re-sync online or use **Load from file**.
-- **Origin-bound:** model + Service Worker are tied to the exact HTTPS origin (including LAN IP). Changing IP or regenerating certs requires reinstalling the Home Screen icon / re-trusting the CA; offline use of an already-installed icon keeps working until you need to re-sync.
+- **iOS storage is best-effort:** IndexedDB and Service Worker Cache Storage can be evicted independently under storage pressure, idle/charging periods, Safari data clearing, or iOS script-writable-storage expiry. `Load from file` only works if `pocket.bin` has first been copied onto the iPhone into a Files-visible location. Re-sync online from the HTTPS page if storage was cleared.
+- **Origin-bound:** model + dedicated shell cache are tied to the exact HTTPS origin (including LAN IP). Changing IP or regenerating certs requires reinstalling the Home Screen icon / re-trusting the CA; offline use of an already-installed icon keeps working only while iOS retains that origin's browser storage.
+- **Service Worker install:** install fetches every shell asset before writing the cache and aborts on a missing/non-2xx asset, so a partial shell is not silently activated.
 - **Device age:** iPhone 6 CPU is slow; generation is usable but not fast.
 - **Non-goals:** real-time vision, VPN tunneling inside a PWA, full-size coding assistance.
 

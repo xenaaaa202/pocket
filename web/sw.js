@@ -13,24 +13,46 @@ var SHELL_FILES = [
 
 self.addEventListener("install", function (event) {
     event.waitUntil(
-        caches
-            .open(CACHE_NAME)
-            .then(function (cache) {
-                return Promise.all(
-                    SHELL_FILES.map(function (url) {
-                        return cache
-                            .add(new Request(url))
-                            .catch(function (error) {
-                                console.warn(
-                                    "POCKET SW: could not cache " + url + ": " + error
+        // Fetch every shell asset first. If any asset fails or returns a
+        // non-2xx response, reject the install so the browser keeps the
+        // previous working worker instead of activating a partial shell.
+        Promise.all(
+            SHELL_FILES.map(function (url) {
+                return fetch(new Request(url)).then(function (response) {
+                    if (!response || !response.ok) {
+                        throw new Error(
+                            "HTTP " +
+                                (response ? response.status : "error") +
+                                " for " +
+                                url
+                        );
+                    }
+                    return { url: url, response: response };
+                });
+            })
+        )
+            .then(function (entries) {
+                return caches
+                    .open(CACHE_NAME)
+                    .then(function (cache) {
+                        return Promise.all(
+                            entries.map(function (entry) {
+                                return cache.put(
+                                    new Request(entry.url),
+                                    entry.response
                                 );
-                                return Promise.resolve(false);
-                            });
-                    })
-                );
+                            })
+                        );
+                    });
             })
             .then(function () {
                 return self.skipWaiting();
+            })
+            .catch(function (error) {
+                console.warn(
+                    "POCKET SW: install aborted; shell incomplete: " + error
+                );
+                throw error;
             })
     );
 });
