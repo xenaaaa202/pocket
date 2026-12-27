@@ -1739,13 +1739,28 @@
                     }
                     if (!storedLocally) {
                         var weightsResponse = await fetchFn("./model/pocket.bin");
+                        if (!weightsResponse.ok) {
+                            throw new Error("pocket.bin HTTP " + weightsResponse.status);
+                        }
                         var networkWriter = makeWriter();
-                        var networkState = await pumpWeightsResponse(
-                            weightsResponse,
-                            weightBytes,
-                            networkWriter,
-                            onWeightProgress
-                        );
+                        await networkWriter.start();
+                        try {
+                            await loadWeightsFromResponse(
+                                weightsResponse,
+                                candidate,
+                                weightBytes,
+                                {
+                                    onProgress: onWeightProgress,
+                                    onChunk: function (chunk) {
+                                        return networkWriter.push(chunk);
+                                    },
+                                }
+                            );
+                        } catch (streamError) {
+                            await networkWriter.abort(errorNameOf(streamError));
+                            throw streamError;
+                        }
+                        var networkState = await networkWriter.finish();
                         setStorage(networkState);
                         storedLocally = networkState.status === "local";
                     }

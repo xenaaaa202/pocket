@@ -930,6 +930,52 @@ async function main() {
         assertArrayEqual(seen, [[1, 2, 3], [4, 5, 6, 7, 8]], "forwarded chunks");
     });
 
+    await test("network load path fills Wasm memory and persists the same bytes to IDB", async () => {
+        const fakeIdb = createFakeIndexedDB();
+        globalThis.indexedDB = fakeIdb.indexedDB;
+        try {
+            const memory = new ArrayBuffer(64);
+            const api = {
+                memory: { buffer: memory },
+                pocket_get_weights_buf(size) {
+                    assertEqual(size, 12, "requested weights size");
+                    return 16;
+                },
+            };
+            const data = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+            const response = createFakeResponse(
+                [data.subarray(0, 5), data.subarray(5, 12)],
+                12,
+            );
+            const writer = App.createWeightWriter(12, 4, {});
+            await writer.start();
+            await App.loadWeightsFromResponse(response, api, 12, {
+                onChunk(chunk) {
+                    return writer.push(chunk);
+                },
+            });
+            const state = await writer.finish();
+            assertEqual(state.status, "local", "writer state");
+            assertArrayEqual(
+                new Uint8Array(memory, 16, 12),
+                Array.from(data),
+                "weights copied into Wasm memory",
+            );
+            const checked = await App.idbCheckWeights(12);
+            assertEqual(checked.status, "local", "persisted store valid");
+            const reloadMemory = new ArrayBuffer(64);
+            const loaded = await App.idbLoadWeightsInto(reloadMemory, 8, 12, {});
+            assertEqual(loaded.status, "local", "reload state");
+            assertArrayEqual(
+                new Uint8Array(reloadMemory, 8, 12),
+                Array.from(data),
+                "reloaded bytes match network stream",
+            );
+        } finally {
+            delete globalThis.indexedDB;
+        }
+    });
+
     await test("service worker caches shell only and never pocket.bin", async () => {
         const sw = readFileSync("web/sw.js", "utf8");
         const shellList = sw.match(/var SHELL_FILES = \[([\s\S]*?)\];/);
@@ -937,7 +983,7 @@ async function main() {
         assert(shellList[1].indexOf("pocket.wasm") !== -1, "pocket.wasm must be cached");
         assert(shellList[1].indexOf("app.js") !== -1, "app.js must be cached");
         assert(shellList[1].indexOf("pocket.bin") === -1, "pocket.bin must NOT be in SHELL_FILES");
-        assert(/CACHE_NAME = "pocket-shell-v3"/.test(sw), "cache version bumped to v3");
+        assert(/CACHE_NAME = "pocket-shell-v4"/.test(sw), "cache version bumped to v4");
         assert(/index\.html/.test(sw), "index.html cached");
         assert(/\/pocket\.bin|slice\(-10\) === "pocket\.bin"/.test(sw), "pocket.bin bypass present");
     });
