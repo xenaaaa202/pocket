@@ -132,6 +132,28 @@
             display: flex;
             flex-wrap: wrap;
         }
+        .build-row {
+            margin: 4px 0 0;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+        }
+        .build-info {
+            color: #6f6f6f;
+            font-size: 12px;
+            line-height: 1.4;
+        }
+        .load-diagnostic {
+            display: block;
+            margin: 4px 0 0;
+            color: #7a7a7a;
+            font-size: 12px;
+            line-height: 1.4;
+            word-wrap: break-word;
+            overflow-wrap: break-word;
+        }
+        .load-diagnostic:empty { display: none; }
         .storage-button {
             margin: 0 10px 6px 0;
             padding: 4px 8px;
@@ -188,7 +210,12 @@
                 <button id="download-model-button" class="storage-button" type="button">Download / Re-sync model</button>
                 <button id="clear-button" class="storage-button" type="button">Clear local model</button>
                 <label class="storage-button file-button">Load from file<input id="file-input" class="file-input" type="file" accept=".bin,.gguf"></label>
+                <button id="reload-app-button" class="storage-button" type="button">Reload app</button>
             </div>
+            <div class="build-row">
+                <span id="app-version" class="build-info"></span>
+            </div>
+            <span id="load-diagnostic" class="load-diagnostic"></span>
         </div>
         <pre id="output" class="output" aria-live="polite"></pre>
     </main>

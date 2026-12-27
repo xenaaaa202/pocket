@@ -1,6 +1,6 @@
 "use strict";
 
-var CACHE_NAME = "pocket-shell-v4";
+var CACHE_NAME = "pocket-shell-v5";
 var SHELL_FILES = [
     "./",
     "./index.html",
@@ -55,6 +55,12 @@ self.addEventListener("activate", function (event) {
     );
 });
 
+self.addEventListener("message", function (event) {
+    if (event.data === "skipWaiting") {
+        self.skipWaiting();
+    }
+});
+
 self.addEventListener("fetch", function (event) {
     if (event.request.method !== "GET") {
         return;
@@ -71,27 +77,47 @@ self.addEventListener("fetch", function (event) {
     if (url.pathname.slice(-10) === "pocket.bin") {
         return;
     }
+    function cachedFallback() {
+        return caches.match(event.request).then(function (cached) {
+            if (cached) {
+                return cached;
+            }
+            if (
+                event.request.mode === "navigate" ||
+                url.pathname === "/" ||
+                url.pathname.slice(-11) === "index.html"
+            ) {
+                return caches.match("./index.html");
+            }
+            throw new Error("offline");
+        });
+    }
+    // Cache-first so cold offline launches never wait on a dead LAN; refresh
+    // the small shell cache from the network in the background when online.
+    var networkPromise = fetch(event.request).then(function (response) {
+        if (response && response.ok) {
+            var copy = response.clone();
+            var update = caches
+                .open(CACHE_NAME)
+                .then(function (cache) {
+                    return cache.put(event.request, copy);
+                })
+                .catch(function () {});
+            return update.then(function () {
+                return response;
+            });
+        }
+        return response;
+    });
+    event.waitUntil(networkPromise.catch(function () {}));
     event.respondWith(
-        caches
-            .match(event.request)
-            .then(function (cached) {
-                if (cached) {
-                    return cached;
-                }
-                return fetch(event.request);
-            })
-            .catch(function () {
-                /* Network failed and no cache entry. For shell navigation
-                   requests, return the cached index.html so the standalone
-                   app still opens offline with a clear status message. */
-                if (
-                    event.request.mode === "navigate" ||
-                    url.pathname === "/" ||
-                    url.pathname.slice(-11) === "index.html"
-                ) {
-                    return caches.match("./index.html");
-                }
-                throw new Error("offline");
-            })
+        caches.match(event.request).then(function (cached) {
+            if (cached) {
+                return cached;
+            }
+            return networkPromise.catch(function () {
+                return cachedFallback();
+            });
+        })
     );
 });

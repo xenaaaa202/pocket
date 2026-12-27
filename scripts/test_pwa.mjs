@@ -373,6 +373,20 @@ function createFakeApi() {
     return { api, buffer, returnedPointers };
 }
 
+function checksumsForChunks(chunks) {
+    const checksums = chunks.map((chunk) => App.weightChecksum(chunk));
+    let total = App.FNV_OFFSET;
+    for (const checksum of checksums) {
+        total = App.combineChunkChecksum(total, checksum);
+    }
+    return { checksums, total };
+}
+
+function manifestForChunks(totalBytes, chunkSize, chunks) {
+    const computed = checksumsForChunks(chunks);
+    return App.buildWeightManifest(totalBytes, chunkSize, computed.checksums, computed.total);
+}
+
 function setLogits(view, values) {
     for (let i = 0; i < view.length; i += 1) {
         view[i] = values[i];
@@ -388,6 +402,10 @@ async function main() {
         assertEqual(App.MAX_SEQ_LEN, 256, "MAX_SEQ_LEN");
         assertEqual(App.DEFAULT_MAX_NEW_TOKENS, 128, "DEFAULT_MAX_NEW_TOKENS");
         assertEqual(App.EOS_TOKEN_ID, 2, "EOS_TOKEN_ID");
+        assertEqual(App.APP_VERSION, "v5", "APP_VERSION");
+        assertEqual(App.SHELL_CACHE_NAME, "pocket-shell-v5", "SHELL_CACHE_NAME");
+        assertEqual(typeof App.weightChecksum, "function", "weightChecksum");
+        assertEqual(typeof App.formatLoadDiagnostic, "function", "formatLoadDiagnostic");
     });
 
     await test("token budget defaults to 128 and clamps to 256-token context", async () => {
@@ -412,6 +430,9 @@ async function main() {
             "download-model-button",
             "clear-button",
             "file-input",
+            "reload-app-button",
+            "app-version",
+            "load-diagnostic",
             "output",
         ]) {
             assert(html.indexOf(`id="${id}"`) !== -1, `missing id ${id}`);
@@ -720,7 +741,9 @@ async function main() {
         assertEqual(manifest.totalBytes, 103668480, "manifest totalBytes");
         assertEqual(manifest.chunkSize, 4194304, "manifest chunkSize");
         assertEqual(manifest.chunkCount, 25, "manifest chunkCount");
-        assertEqual(manifest.version, 1, "manifest version");
+        assertEqual(manifest.version, 2, "manifest version");
+        assertEqual(manifest.chunkChecksums.length, 25, "manifest chunk checksum count");
+        assertEqual(manifest.totalChecksum, 0, "default placeholder total checksum");
         assertEqual(App.validateStoredManifest(manifest, 103668480), null, "manifest valid");
         const plan = App.planWeightChunks(103668480, 4194304);
         assertEqual(plan.length, 25, "plan length");
@@ -744,10 +767,24 @@ async function main() {
         );
         assert(
             App.validateStoredManifest(
-                { totalBytes: 103668480, chunkSize: 4194304, chunkCount: 26, version: 1 },
+                { totalBytes: 103668480, chunkSize: 4194304, chunkCount: 26, version: 2 },
                 103668480,
             ) !== null,
             "wrong chunkCount must be invalid",
+        );
+        assert(
+            App.validateStoredManifest(
+                { totalBytes: 103668480, chunkSize: 4194304, chunkCount: 25, version: 2 },
+                103668480,
+            ) === "manifest chunkChecksums missing",
+            "missing checksums must be invalid",
+        );
+        assert(
+            App.validateStoredManifest(
+                { totalBytes: 103668480, chunkSize: 4194304, chunkCount: 25, version: 1 },
+                103668480,
+            ) !== null,
+            "old manifest version must be invalid",
         );
     });
 
@@ -805,6 +842,11 @@ async function main() {
         globalThis.indexedDB = fake.indexedDB;
         try {
             const manifest = App.buildWeightManifest(10, 4);
+            const validManifest = manifestForChunks(10, 4, [
+                new Uint8Array([1, 2, 3, 4]),
+                new Uint8Array([5, 6, 7, 8]),
+                new Uint8Array([8, 9]),
+            ]);
             await App.idbWipeWeights();
             const db = fake.databases.get("POCKET");
             const weights = db.stores.get("weights");
@@ -827,7 +869,7 @@ async function main() {
             assertEqual(weights.size, 0, "partial chunks cleared");
             assertEqual(meta.size, 0, "partial meta cleared");
 
-            meta.set("manifest", { id: "manifest", manifest });
+            meta.set("manifest", { id: "manifest", manifest: validManifest });
             weights.set(0, { id: 0, chunk: new Uint8Array([1, 2, 3, 4]), total_bytes: 10 });
             weights.set(1, { id: 1, chunk: new Uint8Array([5, 6, 7]), total_bytes: 10 });
             weights.set(2, { id: 2, chunk: new Uint8Array([8, 9]), total_bytes: 10 });
@@ -837,7 +879,7 @@ async function main() {
             assertEqual(corrupt.wiped, true, "corrupt wiped");
             assertEqual(weights.size, 0, "corrupt chunks cleared");
 
-            meta.set("manifest", { id: "manifest", manifest });
+            meta.set("manifest", { id: "manifest", manifest: validManifest });
             weights.set(0, { id: 0, chunk: new Uint8Array([1, 2, 3, 4]), total_bytes: 10 });
             weights.set(1, { id: 1, chunk: new Uint8Array([5, 6, 7]), total_bytes: 10 });
             weights.set(2, { id: 2, chunk: new Uint8Array([8, 9]), total_bytes: 10 });
@@ -851,6 +893,120 @@ async function main() {
         } finally {
             delete globalThis.indexedDB;
         }
+    });
+
+    await test("same-length corrupt IndexedDB chunk fails checksum, is wiped, and reported", async () => {
+        const fake = createFakeIndexedDB();
+        globalThis.indexedDB = fake.indexedDB;
+        try {
+            const data = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+            async function writeValid() {
+                const writer = App.createWeightWriter(10, 4, {});
+                await writer.start();
+                for (const chunk of [data.subarray(0, 4), data.subarray(4, 8), data.subarray(8, 10)]) {
+                    await writer.push(chunk);
+                }
+                const state = await writer.finish();
+                assertEqual(state.status, "local", "writer state");
+                const computed = checksumsForChunks([
+                    data.subarray(0, 4),
+                    data.subarray(4, 8),
+                    data.subarray(8, 10),
+                ]);
+                assertArrayEqual(state.manifest.chunkChecksums, computed.checksums, "chunk checksums");
+                assertEqual(state.manifest.totalChecksum, computed.total, "total checksum");
+            }
+            await writeValid();
+            let checked = await App.idbCheckWeights(10);
+            assertEqual(checked.status, "local", "valid checksum store is local");
+
+            let db = fake.databases.get("POCKET");
+            let weights = db.stores.get("weights");
+            weights.get(1).chunk[0] = 99;
+            const corruptCheck = await App.idbCheckWeights(10);
+            assertEqual(corruptCheck.status, "partial", "checksum corrupt check state");
+            assert(/chunk 1 checksum mismatch/.test(corruptCheck.reason), "checksum mismatch reason");
+            assertEqual(corruptCheck.wiped, true, "checksum corrupt wiped");
+            assertEqual(weights.size, 0, "checksum corrupt chunks cleared");
+            assertEqual(db.stores.get("meta").size, 0, "checksum corrupt meta cleared");
+
+            await writeValid();
+            db = fake.databases.get("POCKET");
+            weights = db.stores.get("weights");
+            weights.get(1).chunk[0] = 99;
+            const memory = new ArrayBuffer(64);
+            const load = await App.idbLoadWeightsInto(memory, 8, 10, {});
+            assertEqual(load.status, "partial", "checksum corrupt load state");
+            assert(/chunk 1 checksum mismatch/.test(load.reason), "checksum corrupt load reason");
+            assertEqual(load.wiped, true, "checksum corrupt load wiped");
+            assertEqual(weights.size, 0, "checksum corrupt load chunks cleared");
+            assertEqual(db.stores.get("meta").size, 0, "checksum corrupt load meta cleared");
+
+            await writeValid();
+            db = fake.databases.get("POCKET");
+            const meta = db.stores.get("meta");
+            const manifest = meta.get("manifest").manifest;
+            meta.get("manifest").manifest = {
+                totalBytes: manifest.totalBytes,
+                chunkSize: manifest.chunkSize,
+                chunkCount: manifest.chunkCount,
+                version: manifest.version,
+                chunkChecksums: manifest.chunkChecksums.slice(),
+                totalChecksum: (manifest.totalChecksum + 1) >>> 0,
+            };
+            const totalBad = await App.idbCheckWeights(10);
+            assertEqual(totalBad.status, "partial", "total checksum state");
+            assert(/total checksum mismatch/.test(totalBad.reason), "total checksum reason");
+            assertEqual(totalBad.wiped, true, "total checksum wiped");
+        } finally {
+            delete globalThis.indexedDB;
+        }
+    });
+
+    await test("load diagnostic reports path, pointer, first4 hex and nonzero bytes", async () => {
+        const buffer = new ArrayBuffer(32);
+        const view = new Uint8Array(buffer, 8, 12);
+        view.set([0x32, 0x19, 0xd6, 0x0d, 0, 0, 1, 2, 3, 4, 5, 6]);
+        assertEqual(
+            App.formatLoadDiagnostic("idb", 8, buffer, 12),
+            "Load: path=idb ptr=8 first4=3219d60d nz=10/12",
+            "diagnostic line",
+        );
+        const zeroBuffer = new ArrayBuffer(16);
+        assertEqual(
+            App.formatLoadDiagnostic("net", 4, zeroBuffer, 8),
+            "Load: path=net ptr=4 first4=00000000 nz=0/8",
+            "zero diagnostic line",
+        );
+    });
+
+    await test("UI exposes build tag, reload action and diagnostic; clear/resync reset state and write memory", async () => {
+        const html = readFileSync("web/index.html", "utf8");
+        assert(html.indexOf('id="app-version"') !== -1, "app-version element");
+        assert(html.indexOf('id="load-diagnostic"') !== -1, "load-diagnostic element");
+        assert(html.indexOf('id="reload-app-button"') !== -1, "reload-app-button element");
+        const source = readFileSync("web/app.js", "utf8");
+        assert(source.indexOf("pumpWeightsResponse") === -1, "old IDB-only pump must be removed");
+        assert(source.indexOf('APP_VERSION = "v5"') !== -1, "APP_VERSION v5");
+        assert(source.indexOf('SHELL_CACHE_NAME = "pocket-shell-v5"') !== -1, "shell cache name");
+        const clearBlock = source.slice(
+            source.indexOf('clearButton.addEventListener("click"'),
+            source.indexOf('if (reloadAppButton)', source.indexOf('clearButton.addEventListener("click"')),
+        );
+        assert(clearBlock.indexOf("clearLoadedState") !== -1, "clear resets loaded state");
+        const resyncBlock = source.slice(
+            source.indexOf("async function resyncWeightsOnly()"),
+            source.indexOf("async function runGeneration("),
+        );
+        assert(resyncBlock.indexOf("loadWeightsFromResponse") !== -1, "resync writes Wasm memory");
+        assert(resyncBlock.indexOf("pocket_init") !== -1, "resync re-runs pocket_init");
+        assert(resyncBlock.indexOf("clearLoadedState") !== -1, "failed resync invalidates memory");
+        assert(resyncBlock.indexOf("showLoadDiagnostic") !== -1, "resync reports diagnostic");
+        const downloadBlock = source.slice(
+            source.indexOf('downloadButton.addEventListener("click"'),
+            source.indexOf('clearButton.addEventListener("click"'),
+        );
+        assert(downloadBlock.indexOf("loaded && wasmApi") !== -1, "download checks wasmApi");
     });
 
     await test("QuotaExceededError surfaces RAM-only status and wipes partial writes", async () => {
@@ -983,9 +1139,12 @@ async function main() {
         assert(shellList[1].indexOf("pocket.wasm") !== -1, "pocket.wasm must be cached");
         assert(shellList[1].indexOf("app.js") !== -1, "app.js must be cached");
         assert(shellList[1].indexOf("pocket.bin") === -1, "pocket.bin must NOT be in SHELL_FILES");
-        assert(/CACHE_NAME = "pocket-shell-v4"/.test(sw), "cache version bumped to v4");
+        assert(/CACHE_NAME = "pocket-shell-v5"/.test(sw), "cache version bumped to v5");
+        assert(sw.indexOf('"' + App.SHELL_CACHE_NAME + '"') !== -1, "sw matches app shell cache name");
         assert(/index\.html/.test(sw), "index.html cached");
         assert(/\/pocket\.bin|slice\(-10\) === "pocket\.bin"/.test(sw), "pocket.bin bypass present");
+        assert(/caches\.match\(event\.request\)[\s\S]*fetch\(event\.request\)/.test(sw), "cache-first shell with background refresh");
+        assert(/\.catch\(function \(\) \{\s*return cachedFallback\(\);/.test(sw), "offline cached fallback present");
     });
 
     console.log(`PWA TEST SUMMARY: ${passes} passed, ${failures} failed`);

@@ -10,8 +10,42 @@
     var IDB_META_STORE = "meta";
     var IDB_DB_VERSION = 2;
     var IDB_MANIFEST_ID = "manifest";
-    var IDB_MANIFEST_VERSION = 1;
+    var IDB_MANIFEST_VERSION = 2;
     var MEGABYTE = 1000000;
+    var APP_VERSION = "v5";
+    var SHELL_CACHE_NAME = "pocket-shell-v5";
+    var FNV_OFFSET = 2166136261;
+    var FNV_PRIME = 16777619;
+    var UINT32_MAX = 4294967295;
+
+    function weightChecksum(bytes, seed) {
+        var h = (typeof seed === "number" ? seed : FNV_OFFSET) | 0;
+        var length = typeof bytes.byteLength === "number" ? bytes.byteLength : bytes.length;
+        for (var i = 0; i < length; i += 1) {
+            h = Math.imul(h ^ bytes[i], FNV_PRIME);
+        }
+        return h >>> 0;
+    }
+
+    function combineChunkChecksum(total, chunkChecksum) {
+        var h = (typeof total === "number" ? total : FNV_OFFSET) | 0;
+        var value = chunkChecksum | 0;
+        h = Math.imul(h ^ (value & 0xff), FNV_PRIME);
+        h = Math.imul(h ^ ((value >>> 8) & 0xff), FNV_PRIME);
+        h = Math.imul(h ^ ((value >>> 16) & 0xff), FNV_PRIME);
+        h = Math.imul(h ^ ((value >>> 24) & 0xff), FNV_PRIME);
+        return h >>> 0;
+    }
+
+    function isUint32(value) {
+        return (
+            typeof value === "number" &&
+            isFinite(value) &&
+            Math.floor(value) === value &&
+            value >= 0 &&
+            value <= UINT32_MAX
+        );
+    }
 
     function namedError(name, message) {
         var error = new Error(message);
@@ -52,13 +86,23 @@
         return chunks;
     }
 
-    function buildWeightManifest(totalBytes, chunkSize) {
+    function buildWeightManifest(totalBytes, chunkSize, chunkChecksums, totalChecksum) {
         var chunks = planWeightChunks(totalBytes, chunkSize);
+        var checksums = [];
+        for (var i = 0; i < chunks.length; i += 1) {
+            checksums.push(
+                Array.isArray(chunkChecksums) && isUint32(chunkChecksums[i])
+                    ? chunkChecksums[i]
+                    : 0
+            );
+        }
         return {
             totalBytes: Math.floor(totalBytes),
             chunkSize: Math.floor(chunkSize),
             chunkCount: chunks.length,
             version: IDB_MANIFEST_VERSION,
+            chunkChecksums: checksums,
+            totalChecksum: isUint32(totalChecksum) ? totalChecksum : 0,
         };
     }
 
@@ -93,6 +137,25 @@
         var expectedCount = Math.ceil(manifest.totalBytes / manifest.chunkSize);
         if (manifest.chunkCount !== expectedCount) {
             return "manifest chunkCount " + manifest.chunkCount + " != " + expectedCount;
+        }
+        if (!Array.isArray(manifest.chunkChecksums)) {
+            return "manifest chunkChecksums missing";
+        }
+        if (manifest.chunkChecksums.length !== expectedCount) {
+            return (
+                "manifest chunkChecksums length " +
+                manifest.chunkChecksums.length +
+                " != " +
+                expectedCount
+            );
+        }
+        for (var i = 0; i < expectedCount; i += 1) {
+            if (!isUint32(manifest.chunkChecksums[i])) {
+                return "manifest chunkChecksum " + i + " invalid";
+            }
+        }
+        if (!isUint32(manifest.totalChecksum)) {
+            return "manifest totalChecksum invalid";
         }
         return null;
     }
@@ -180,6 +243,51 @@
             return "Storage: Error (" + (state.errorName || "IndexedDB unavailable") + ")";
         }
         return "Storage: " + state.status;
+    }
+
+    function toHexByte(value) {
+        var hex = (value & 0xff).toString(16);
+        return hex.length < 2 ? "0" + hex : hex;
+    }
+
+    function formatLoadDiagnostic(path, ptr, memoryBuffer, byteLength) {
+        var safePtr = ptr >>> 0;
+        var view;
+        try {
+            view = new Uint8Array(memoryBuffer, safePtr, byteLength);
+        } catch (error) {
+            return (
+                "Load: path=" +
+                path +
+                " ptr=" +
+                safePtr +
+                " first4=unreadable nz=0/" +
+                byteLength
+            );
+        }
+        var first4 =
+            (byteLength > 0 ? toHexByte(view[0]) : "00") +
+            (byteLength > 1 ? toHexByte(view[1]) : "00") +
+            (byteLength > 2 ? toHexByte(view[2]) : "00") +
+            (byteLength > 3 ? toHexByte(view[3]) : "00");
+        var nonzero = 0;
+        for (var i = 0; i < byteLength; i += 1) {
+            if (view[i] !== 0) {
+                nonzero += 1;
+            }
+        }
+        return (
+            "Load: path=" +
+            path +
+            " ptr=" +
+            safePtr +
+            " first4=" +
+            first4 +
+            " nz=" +
+            nonzero +
+            "/" +
+            byteLength
+        );
     }
 
     function getIndexedDB() {
@@ -440,6 +548,7 @@
         var plan = planWeightChunks(manifest.totalBytes, manifest.chunkSize);
         var totalBytes = 0;
         var seen = 0;
+        var combinedChecksum = FNV_OFFSET;
         for (var index = 0; index < plan.length; index += 1) {
             var entry = await getEntry(db, IDB_STORE_NAME, index);
             if (!entry) {
@@ -452,7 +561,6 @@
                 };
             }
             var length = chunkEntryByteLength(entry);
-            entry = null;
             if (length !== plan[index].length) {
                 return {
                     status: "partial",
@@ -468,6 +576,38 @@
                     manifest: manifest,
                 };
             }
+            var bytes =
+                entry.chunk instanceof Uint8Array
+                    ? entry.chunk
+                    : new Uint8Array(entry.chunk);
+            if (bytes.byteLength !== plan[index].length) {
+                return {
+                    status: "partial",
+                    reason:
+                        "chunk " +
+                        index +
+                        " length " +
+                        bytes.byteLength +
+                        " != " +
+                        plan[index].length,
+                    storedChunkCount: seen,
+                    storedBytes: totalBytes,
+                    manifest: manifest,
+                };
+            }
+            var chunkHash = weightChecksum(bytes);
+            bytes = null;
+            entry = null;
+            if (chunkHash !== manifest.chunkChecksums[index]) {
+                return {
+                    status: "partial",
+                    reason: "chunk " + index + " checksum mismatch",
+                    storedChunkCount: seen,
+                    storedBytes: totalBytes,
+                    manifest: manifest,
+                };
+            }
+            combinedChecksum = combineChunkChecksum(combinedChecksum, chunkHash);
             seen += 1;
             totalBytes += length;
         }
@@ -475,6 +615,15 @@
             return {
                 status: "partial",
                 reason: "byte sum " + totalBytes + " != " + manifest.totalBytes,
+                storedChunkCount: seen,
+                storedBytes: totalBytes,
+                manifest: manifest,
+            };
+        }
+        if (combinedChecksum !== manifest.totalChecksum) {
+            return {
+                status: "partial",
+                reason: "total checksum mismatch",
                 storedChunkCount: seen,
                 storedBytes: totalBytes,
                 manifest: manifest,
@@ -563,6 +712,7 @@
             var plan = planWeightChunks(manifest.totalBytes, manifest.chunkSize);
             var view = new Uint8Array(memoryBuffer, ptr, manifest.totalBytes);
             var loaded = 0;
+            var combinedChecksum = FNV_OFFSET;
             for (var index = 0; index < plan.length; index += 1) {
                 var entry = await getEntry(db, IDB_STORE_NAME, index);
                 var length = chunkEntryByteLength(entry);
@@ -592,8 +742,23 @@
                         wiped: true,
                     };
                 }
+                var chunkHash = weightChecksum(bytes);
+                if (chunkHash !== manifest.chunkChecksums[index]) {
+                    bytes = null;
+                    entry = null;
+                    await clearStores(db);
+                    return {
+                        status: "partial",
+                        reason: "chunk " + index + " checksum mismatch",
+                        storedChunkCount: index,
+                        storedBytes: loaded,
+                        manifest: manifest,
+                        wiped: true,
+                    };
+                }
                 view.set(bytes, loaded);
                 loaded += bytes.byteLength;
+                combinedChecksum = combineChunkChecksum(combinedChecksum, chunkHash);
                 bytes = null;
                 entry = null;
                 if (callbacks && callbacks.onProgress) {
@@ -605,6 +770,17 @@
                 return {
                     status: "partial",
                     reason: "byte sum " + loaded + " != " + manifest.totalBytes,
+                    storedChunkCount: plan.length,
+                    storedBytes: loaded,
+                    manifest: manifest,
+                    wiped: true,
+                };
+            }
+            if (combinedChecksum !== manifest.totalChecksum) {
+                await clearStores(db);
+                return {
+                    status: "partial",
+                    reason: "total checksum mismatch",
                     storedChunkCount: plan.length,
                     storedBytes: loaded,
                     manifest: manifest,
@@ -649,6 +825,7 @@
         var nextIndex = 0;
         var pending = [];
         var pendingBytes = 0;
+        var combinedChecksum = FNV_OFFSET;
 
         function report(state) {
             if (hooks && hooks.onState) {
@@ -747,11 +924,16 @@
                 return;
             }
             try {
+                var chunkChecksum = weightChecksum(bucket);
                 await putEntry(db, IDB_STORE_NAME, {
                     id: index,
                     chunk: bucket,
                     total_bytes: totalBytes,
+                    checksum: chunkChecksum,
                 });
+                manifest.chunkChecksums[index] = chunkChecksum;
+                combinedChecksum = combineChunkChecksum(combinedChecksum, chunkChecksum);
+                manifest.totalChecksum = combinedChecksum;
                 storedBytes += bucket.byteLength;
                 storedChunkCount += 1;
                 nextIndex += 1;
@@ -826,6 +1008,7 @@
                 }
                 if (!failed && db) {
                     try {
+                        manifest.totalChecksum = combinedChecksum;
                         await putEntry(db, IDB_META_STORE, {
                             id: IDB_MANIFEST_ID,
                             manifest: manifest,
@@ -1436,11 +1619,26 @@
         if (window.location.protocol !== "https:" && !isLocal) {
             return;
         }
-        navigator.serviceWorker.register("./sw.js").catch(function (error) {
-            if (typeof console !== "undefined" && console.warn) {
-                console.warn("POCKET service worker registration failed:", error);
-            }
-        });
+        navigator.serviceWorker
+            .register("./sw.js")
+            .then(function (registration) {
+                if (registration && typeof registration.update === "function") {
+                    var update = registration.update();
+                    if (update && typeof update.catch === "function") {
+                        update.catch(function (error) {
+                            if (typeof console !== "undefined" && console.warn) {
+                                console.warn("POCKET service worker update failed:", error);
+                            }
+                        });
+                    }
+                }
+                return registration;
+            })
+            .catch(function (error) {
+                if (typeof console !== "undefined" && console.warn) {
+                    console.warn("POCKET service worker registration failed:", error);
+                }
+            });
     }
 
     function initUI() {
@@ -1456,6 +1654,9 @@
         var downloadButton = document.getElementById("download-model-button");
         var clearButton = document.getElementById("clear-button");
         var fileInput = document.getElementById("file-input");
+        var appVersionEl = document.getElementById("app-version");
+        var loadDiagnosticEl = document.getElementById("load-diagnostic");
+        var reloadAppButton = document.getElementById("reload-app-button");
         if (
             !statusEl ||
             !statusText ||
@@ -1527,6 +1728,9 @@
             if (fileInput) {
                 fileInput.disabled = busy;
             }
+            if (reloadAppButton) {
+                reloadAppButton.disabled = busy;
+            }
         }
 
         function renderStorageStatus(state) {
@@ -1545,71 +1749,21 @@
             }
         }
 
-        async function pumpWeightsResponse(response, expectedBytes, writer, onProgress) {
-            if (!response.ok) {
-                throw new Error("pocket.bin HTTP " + response.status);
+        function renderLoadDiagnostic(text) {
+            if (loadDiagnosticEl) {
+                loadDiagnosticEl.textContent = text || "";
             }
-            var contentLength = readContentLength(response);
-            if (contentLength !== null && contentLength !== expectedBytes) {
-                throw new Error(
-                    "Content-Length mismatch: expected " + expectedBytes + ", got " + contentLength
-                );
-            }
-            if (!response.body || typeof response.body.getReader !== "function") {
-                throw new Error("ReadableStream response body is unavailable");
-            }
-            await writer.start();
-            var reader = response.body.getReader();
-            var offset = 0;
-            var lastPercent = -1;
-            try {
-                while (true) {
-                    var result = await reader.read();
-                    if (result.done) {
-                        break;
-                    }
-                    var chunk = result.value;
-                    if (!chunk || typeof chunk.length !== "number") {
-                        throw new Error("weight stream returned a non-byte chunk");
-                    }
-                    if (chunk.length === 0) {
-                        continue;
-                    }
-                    if (offset + chunk.length > expectedBytes) {
-                        throw new Error(
-                            "weight stream exceeds expected size " + expectedBytes + " bytes"
-                        );
-                    }
-                    offset += chunk.length;
-                    if (onProgress) {
-                        var percent = Math.floor((offset / expectedBytes) * 100);
-                        if (percent !== lastPercent) {
-                            lastPercent = percent;
-                            onProgress(offset, expectedBytes);
-                        }
-                    }
-                    await writer.push(chunk);
-                    chunk = null;
-                }
-            } catch (streamError) {
-                if (reader && typeof reader.cancel === "function") {
-                    try {
-                        var cancelResult = reader.cancel();
-                        if (cancelResult && typeof cancelResult.catch === "function") {
-                            cancelResult.catch(function () {});
-                        }
-                    } catch (ignored) {}
-                }
-                await writer.abort(errorNameOf(streamError));
-                throw streamError;
-            }
-            if (offset !== expectedBytes) {
-                await writer.abort("TruncatedError");
-                throw new Error(
-                    "weight stream size mismatch: expected " + expectedBytes + ", got " + offset
-                );
-            }
-            return writer.finish();
+        }
+
+        function clearLoadedState() {
+            loaded = false;
+            wasmApi = null;
+            tokenizer = null;
+            eosId = EOS_TOKEN_ID;
+        }
+
+        function showLoadDiagnostic(path, ptr, memoryBuffer, byteLength) {
+            renderLoadDiagnostic(formatLoadDiagnostic(path, ptr, memoryBuffer, byteLength));
         }
 
         async function loadModel(options) {
@@ -1624,6 +1778,7 @@
                 renderStorageStatus(state);
             }
             setStorage({ status: "checking" });
+            renderLoadDiagnostic("");
             try {
                 var fetched = await Promise.all([
                     fetchFn("./model/config.json"),
@@ -1687,6 +1842,7 @@
                     });
                 }
                 var storedLocally = false;
+                var loadPath = null;
 
                 if (options.file) {
                     if (options.file.size !== weightBytes) {
@@ -1713,22 +1869,20 @@
                     var fileState = await fileWriter.finish();
                     setStorage(fileState);
                     storedLocally = fileState.status === "local";
+                    loadPath = "file";
                 } else {
                     if (!options.resync) {
                         try {
-                            var checked = await idbCheckWeights(weightBytes);
-                            setStorage(checked);
-                            if (checked.status === "local") {
-                                var loadState = await idbLoadWeightsInto(
-                                    candidate.memory.buffer,
-                                    ptr,
-                                    weightBytes,
-                                    { onProgress: onWeightProgress }
-                                );
-                                setStorage(loadState);
-                                if (loadState.status === "local") {
-                                    storedLocally = true;
-                                }
+                            var loadState = await idbLoadWeightsInto(
+                                candidate.memory.buffer,
+                                ptr,
+                                weightBytes,
+                                { onProgress: onWeightProgress }
+                            );
+                            setStorage(loadState);
+                            if (loadState.status === "local") {
+                                storedLocally = true;
+                                loadPath = "idb";
                             }
                         } catch (checkError) {
                             setStorage({
@@ -1763,6 +1917,7 @@
                         var networkState = await networkWriter.finish();
                         setStorage(networkState);
                         storedLocally = networkState.status === "local";
+                        loadPath = "net";
                     }
                 }
 
@@ -1780,12 +1935,14 @@
                         ? config.eos_token_id
                         : tokenizerObject.eosTokenId;
                 loaded = true;
+                if (loadPath) {
+                    showLoadDiagnostic(loadPath, ptr, candidate.memory.buffer, weightBytes);
+                }
                 clearStatus();
                 return true;
             } catch (error) {
-                loaded = false;
-                wasmApi = null;
-                tokenizer = null;
+                clearLoadedState();
+                renderLoadDiagnostic("");
                 if (lastStorage.status === "checking") {
                     setStorage({
                         status: "error",
@@ -1805,9 +1962,15 @@
         }
 
         async function resyncWeightsOnly() {
+            if (!wasmApi) {
+                clearLoadedState();
+                return loadModel({ resync: true });
+            }
             loading = true;
+            cancelled = false;
             updateControls();
             showThinking(0);
+            renderLoadDiagnostic("");
             var lastStorage = { status: "checking" };
             function setStorage(state) {
                 lastStorage = state;
@@ -1825,23 +1988,62 @@
                         ? config.weights.total_bytes
                         : WEIGHT_BYTES_FALLBACK;
                 var weightsResponse = await fetchFn("./model/pocket.bin");
+                if (!weightsResponse.ok) {
+                    throw new Error("pocket.bin HTTP " + weightsResponse.status);
+                }
+                var contentLength = readContentLength(weightsResponse);
+                if (contentLength !== null && contentLength !== weightBytes) {
+                    throw new Error(
+                        "Content-Length mismatch: expected " +
+                            weightBytes +
+                            ", got " +
+                            contentLength
+                    );
+                }
+                var liveApi = wasmApi;
+                var ptr = liveApi.pocket_get_weights_buf(weightBytes) >>> 0;
+                if (ptr === 0) {
+                    throw new Error("pocket_get_weights_buf rejected size " + weightBytes);
+                }
+                assert(
+                    ptr + weightBytes <= liveApi.memory.buffer.byteLength,
+                    "weights buffer exceeds memory"
+                );
                 var writer = createWeightWriter(weightBytes, IDB_CHUNK_SIZE, {
                     onState: setStorage,
                 });
+                await writer.start();
                 var lastPercent = -1;
-                var state = await pumpWeightsResponse(
-                    weightsResponse,
-                    weightBytes,
-                    writer,
-                    function (done, total) {
-                        var percent = Math.floor((done / total) * 100);
-                        if (percent !== lastPercent) {
-                            lastPercent = percent;
-                            showThinking(percent);
-                        }
-                    }
-                );
+                try {
+                    await loadWeightsFromResponse(weightsResponse, liveApi, weightBytes, {
+                        onProgress: function (done, total) {
+                            var percent = Math.floor((done / total) * 100);
+                            if (percent !== lastPercent) {
+                                lastPercent = percent;
+                                showThinking(percent);
+                            }
+                        },
+                        onChunk: function (chunk) {
+                            return writer.push(chunk);
+                        },
+                    });
+                } catch (streamError) {
+                    await writer.abort(errorNameOf(streamError));
+                    // The live Wasm weight buffer was partially overwritten.
+                    clearLoadedState();
+                    throw streamError;
+                }
+                var state = await writer.finish();
                 setStorage(state);
+                var initRc = liveApi.pocket_init(MAX_SEQ_LEN);
+                if (initRc !== 0) {
+                    clearLoadedState();
+                    throw new Error(
+                        "pocket_init(" + MAX_SEQ_LEN + ") failed with code " + initRc
+                    );
+                }
+                loaded = true;
+                showLoadDiagnostic("net", ptr, liveApi.memory.buffer, weightBytes);
                 clearStatus();
             } catch (error) {
                 if (lastStorage.status === "checking") {
@@ -1955,9 +2157,10 @@
                 if (loading || generating) {
                     return;
                 }
-                if (loaded) {
+                if (loaded && wasmApi) {
                     resyncWeightsOnly();
                 } else {
+                    clearLoadedState();
                     loadModel({ resync: true });
                 }
             });
@@ -1967,17 +2170,67 @@
                 if (loading || generating) {
                     return;
                 }
+                loading = true;
+                updateControls();
+                renderLoadDiagnostic("");
+                function finishClear() {
+                    clearLoadedState();
+                    loading = false;
+                    updateControls();
+                }
                 idbWipeWeights().then(
                     function () {
+                        finishClear();
                         renderStorageStatus({ status: "missing" });
+                        clearStatus();
                     },
                     function (error) {
+                        finishClear();
                         renderStorageStatus({
                             status: "error",
                             errorName: errorNameOf(error),
                         });
                     }
                 );
+            });
+        }
+        if (reloadAppButton) {
+            reloadAppButton.addEventListener("click", function () {
+                if (loading || generating) {
+                    return;
+                }
+                reloadAppButton.disabled = true;
+                function reloadNow() {
+                    try {
+                        window.location.reload();
+                    } catch (ignored) {}
+                }
+                if (
+                    typeof navigator !== "undefined" &&
+                    navigator.serviceWorker &&
+                    typeof navigator.serviceWorker.getRegistration === "function"
+                ) {
+                    navigator.serviceWorker
+                        .getRegistration()
+                        .then(function (registration) {
+                            if (registration && typeof registration.update === "function") {
+                                return registration.update().then(
+                                    function () {
+                                        return new Promise(function (resolve) {
+                                            setTimeout(resolve, 300);
+                                        });
+                                    },
+                                    function () {
+                                        return null;
+                                    }
+                                );
+                            }
+                            return null;
+                        })
+                        .then(reloadNow, reloadNow);
+                } else {
+                    reloadNow();
+                }
             });
         }
         if (fileInput) {
@@ -1993,6 +2246,9 @@
             });
         }
 
+        if (appVersionEl) {
+            appVersionEl.textContent = "Build " + APP_VERSION + " / " + SHELL_CACHE_NAME;
+        }
         clearStatus();
         updateControls();
         registerServiceWorker();
@@ -2007,6 +2263,12 @@
         DEFAULT_MAX_NEW_TOKENS: DEFAULT_MAX_NEW_TOKENS,
         IDB_CHUNK_SIZE: IDB_CHUNK_SIZE,
         WEIGHT_BYTES_FALLBACK: WEIGHT_BYTES_FALLBACK,
+        APP_VERSION: APP_VERSION,
+        SHELL_CACHE_NAME: SHELL_CACHE_NAME,
+        FNV_OFFSET: FNV_OFFSET,
+        weightChecksum: weightChecksum,
+        combineChunkChecksum: combineChunkChecksum,
+        formatLoadDiagnostic: formatLoadDiagnostic,
         maxNewTokensForPrompt: maxNewTokensForPrompt,
         createTokenizer: createTokenizer,
         buildChatMLPrompt: buildChatMLPrompt,
