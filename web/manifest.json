@@ -1,0 +1,11 @@
+{
+  "name": "POCKET — offline scalar LLM",
+  "short_name": "POCKET",
+  "description": "Offline scalar WebAssembly SmolLM2-135M chat PWA",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "orientation": "portrait-primary"
+}
