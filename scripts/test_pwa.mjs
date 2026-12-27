@@ -402,8 +402,8 @@ async function main() {
         assertEqual(App.MAX_SEQ_LEN, 256, "MAX_SEQ_LEN");
         assertEqual(App.DEFAULT_MAX_NEW_TOKENS, 128, "DEFAULT_MAX_NEW_TOKENS");
         assertEqual(App.EOS_TOKEN_ID, 2, "EOS_TOKEN_ID");
-        assertEqual(App.APP_VERSION, "v5", "APP_VERSION");
-        assertEqual(App.SHELL_CACHE_NAME, "pocket-shell-v5", "SHELL_CACHE_NAME");
+        assertEqual(App.APP_VERSION, "v6", "APP_VERSION");
+        assertEqual(App.SHELL_CACHE_NAME, "pocket-shell-v6", "SHELL_CACHE_NAME");
         assertEqual(typeof App.weightChecksum, "function", "weightChecksum");
         assertEqual(typeof App.formatLoadDiagnostic, "function", "formatLoadDiagnostic");
     });
@@ -987,8 +987,10 @@ async function main() {
         assert(html.indexOf('id="reload-app-button"') !== -1, "reload-app-button element");
         const source = readFileSync("web/app.js", "utf8");
         assert(source.indexOf("pumpWeightsResponse") === -1, "old IDB-only pump must be removed");
-        assert(source.indexOf('APP_VERSION = "v5"') !== -1, "APP_VERSION v5");
-        assert(source.indexOf('SHELL_CACHE_NAME = "pocket-shell-v5"') !== -1, "shell cache name");
+        assert(source.indexOf('APP_VERSION = "v6"') !== -1, "APP_VERSION v6");
+        assert(source.indexOf('SHELL_CACHE_NAME = "pocket-shell-v6"') !== -1, "shell cache name");
+        assert(source.indexOf("SW disabled (need HTTPS)") !== -1, "runtime shows HTTP SW disabled warning");
+        assert(source.indexOf("navigator.serviceWorker.controller") !== -1, "runtime shows SW controller state");
         const clearBlock = source.slice(
             source.indexOf('clearButton.addEventListener("click"'),
             source.indexOf('if (reloadAppButton)', source.indexOf('clearButton.addEventListener("click"')),
@@ -1139,7 +1141,7 @@ async function main() {
         assert(shellList[1].indexOf("pocket.wasm") !== -1, "pocket.wasm must be cached");
         assert(shellList[1].indexOf("app.js") !== -1, "app.js must be cached");
         assert(shellList[1].indexOf("pocket.bin") === -1, "pocket.bin must NOT be in SHELL_FILES");
-        assert(/CACHE_NAME = "pocket-shell-v5"/.test(sw), "cache version bumped to v5");
+        assert(/CACHE_NAME = "pocket-shell-v6"/.test(sw), "cache version bumped to v6");
         assert(sw.indexOf('"' + App.SHELL_CACHE_NAME + '"') !== -1, "sw matches app shell cache name");
         assert(/index\.html/.test(sw), "index.html cached");
         assert(/\/pocket\.bin|slice\(-10\) === "pocket\.bin"/.test(sw), "pocket.bin bypass present");

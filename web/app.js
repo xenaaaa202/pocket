@@ -12,8 +12,8 @@
     var IDB_MANIFEST_ID = "manifest";
     var IDB_MANIFEST_VERSION = 2;
     var MEGABYTE = 1000000;
-    var APP_VERSION = "v5";
-    var SHELL_CACHE_NAME = "pocket-shell-v5";
+    var APP_VERSION = "v6";
+    var SHELL_CACHE_NAME = "pocket-shell-v6";
     var FNV_OFFSET = 2166136261;
     var FNV_PRIME = 16777619;
     var UINT32_MAX = 4294967295;
@@ -1755,6 +1755,75 @@
             }
         }
 
+        function refreshRuntimeInfo() {
+            if (!appVersionEl) {
+                return;
+            }
+            var origin = window.location.protocol + "//" + window.location.host;
+            var isLocalHost =
+                window.location.hostname === "localhost" ||
+                window.location.hostname === "127.0.0.1";
+            var secure = window.location.protocol === "https:" || isLocalHost;
+            var base =
+                "Build " + APP_VERSION + " / " + SHELL_CACHE_NAME + " · " + origin;
+            if (!secure) {
+                appVersionEl.textContent = base + " · SW disabled (need HTTPS)";
+                return;
+            }
+            if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+                appVersionEl.textContent = base + " · SW unsupported";
+                return;
+            }
+            var controller = navigator.serviceWorker.controller
+                ? "controlled"
+                : "not controlled";
+            var fallback = base + " · SW " + controller;
+            appVersionEl.textContent = base + " · SW checking";
+
+            function showCacheInfo(prefix) {
+                if (typeof caches === "undefined" || typeof caches.keys !== "function") {
+                    appVersionEl.textContent = prefix;
+                    return;
+                }
+                caches.keys().then(
+                    function (keys) {
+                        if (!keys || keys.length === 0) {
+                            appVersionEl.textContent = prefix + " · caches none";
+                        } else {
+                            appVersionEl.textContent = prefix + " · caches " + keys.join(",");
+                        }
+                    },
+                    function () {
+                        appVersionEl.textContent = prefix;
+                    }
+                );
+            }
+
+            if (typeof navigator.serviceWorker.getRegistration === "function") {
+                navigator.serviceWorker.getRegistration().then(
+                    function (registration) {
+                        if (!registration) {
+                            showCacheInfo(base + " · SW none");
+                            return;
+                        }
+                        var state = registration.active
+                            ? "active"
+                            : registration.installing
+                            ? "installing"
+                            : registration.waiting
+                            ? "waiting"
+                            : "registered";
+                        showCacheInfo(base + " · SW " + state + " (" + controller + ")");
+                    },
+                    function () {
+                        showCacheInfo(fallback);
+                    }
+                );
+            } else {
+                showCacheInfo(fallback);
+            }
+        }
+
         function clearLoadedState() {
             loaded = false;
             wasmApi = null;
@@ -2246,12 +2315,11 @@
             });
         }
 
-        if (appVersionEl) {
-            appVersionEl.textContent = "Build " + APP_VERSION + " / " + SHELL_CACHE_NAME;
-        }
         clearStatus();
         updateControls();
+        refreshRuntimeInfo();
         registerServiceWorker();
+        setTimeout(refreshRuntimeInfo, 1500);
         refreshStorageStatus();
     }
 
