@@ -11,3 +11,6 @@ __pycache__/
 
 # Local tooling scratch
 .superpowers/
+
+# Local TLS CA / server certs (never commit private keys)
+certs/

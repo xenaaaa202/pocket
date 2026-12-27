@@ -52,8 +52,10 @@ self.addEventListener("fetch", function (event) {
     if (url.origin !== self.location.origin) {
         return;
     }
-    // The ~103 MiB weight blob is intentionally not precached or cached here.
-    // Offline weight persistence is a separate HTTPS/iOS quota test.
+    // pocket.bin is streamed directly into Wasm memory by app.js; it is NOT
+    // cached by the Service Worker. iOS 12.5.8 Cache Storage quota cannot
+    // hold the ~103 MiB weight blob, and a partial cache entry would corrupt
+    // the content-length check in the loader.
     if (url.pathname.slice(-10) === "pocket.bin") {
         return;
     }

@@ -473,6 +473,11 @@
     }
 
     function registerServiceWorker() {
+        // Re-enabled on HTTPS: sw.js caches only shell files (index.html,
+        // app.js, manifest.json, pocket.wasm, config.json, tokenizer.json).
+        // pocket.bin is intentionally NOT cached here — it is streamed
+        // directly into Wasm memory by loadModel(). iOS 12.5.8 Cache Storage
+        // quota (~50 MiB) cannot hold the ~103 Mib weight blob.
         if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
             return;
         }
@@ -558,7 +563,7 @@
             loading = true;
             cancelled = false;
             updateControls();
-            showThinking(null);
+            showThinking(0);
             try {
                 var fetched = await Promise.all([
                     fetchFn("./model/config.json"),
