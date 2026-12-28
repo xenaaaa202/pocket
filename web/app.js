@@ -12,8 +12,8 @@
     var IDB_MANIFEST_ID = "manifest";
     var IDB_MANIFEST_VERSION = 2;
     var MEGABYTE = 1000000;
-    var APP_VERSION = "v7";
-    var SHELL_CACHE_NAME = "pocket-shell-v7";
+    var APP_VERSION = "v8";
+    var SHELL_CACHE_NAME = "pocket-shell-v8";
     var FNV_OFFSET = 2166136261;
     var FNV_PRIME = 16777619;
     var UINT32_MAX = 4294967295;
@@ -241,6 +241,17 @@
         }
         if (state.status === "error") {
             return "Storage: Error (" + (state.errorName || "IndexedDB unavailable") + ")";
+        }
+        if (state.status === "file") {
+            var fileBytes =
+                typeof state.totalBytes === "number"
+                    ? state.totalBytes
+                    : WEIGHT_BYTES_FALLBACK;
+            return (
+                "Storage: File (" +
+                formatMegabytes(fileBytes) +
+                " MB, loaded from Files; IDB untouched)"
+            );
         }
         return "Storage: " + state.status;
     }
@@ -1931,22 +1942,17 @@
                                 options.file.size
                         );
                     }
-                    var fileWriter = makeWriter();
-                    await fileWriter.start();
-                    try {
-                        await loadWeightsFromFile(options.file, candidate, weightBytes, {
-                            onProgress: onWeightProgress,
-                            onChunk: function (chunk) {
-                                return fileWriter.push(chunk);
-                            },
-                        });
-                    } catch (fileError) {
-                        await fileWriter.abort(errorNameOf(fileError));
-                        throw fileError;
-                    }
-                    var fileState = await fileWriter.finish();
-                    setStorage(fileState);
-                    storedLocally = fileState.status === "local";
+                    // Files is the source of truth. Load straight into Wasm
+                    // memory without copying 103.7 MB into IndexedDB, keeping
+                    // the evictable browser vault tiny (shell cache only).
+                    await loadWeightsFromFile(options.file, candidate, weightBytes, {
+                        onProgress: onWeightProgress,
+                    });
+                    setStorage({
+                        status: "file",
+                        totalBytes: weightBytes,
+                        chunkCount: Math.ceil(weightBytes / IDB_CHUNK_SIZE),
+                    });
                     loadPath = "file";
                 } else {
                     if (!options.resync) {
@@ -2324,10 +2330,26 @@
             });
         }
 
+        function requestPersistentStorage() {
+            if (
+                typeof navigator !== "undefined" &&
+                navigator.storage &&
+                typeof navigator.storage.persist === "function"
+            ) {
+                try {
+                    var persisted = navigator.storage.persist();
+                    if (persisted && typeof persisted.catch === "function") {
+                        persisted.catch(function () {});
+                    }
+                } catch (ignored) {}
+            }
+        }
+
         clearStatus();
         updateControls();
         refreshRuntimeInfo();
         registerServiceWorker();
+        requestPersistentStorage();
         setTimeout(refreshRuntimeInfo, 1500);
         refreshStorageStatus();
     }

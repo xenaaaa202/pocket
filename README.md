@@ -180,10 +180,10 @@ https://<LAN_IP>:8443/
 Check the build/status line under the controls:
 
 ```text
-Build v7 / pocket-shell-v7 · https://<LAN_IP>:8443 · SW active (controlled) · caches pocket-shell-v7
+Build v8 / pocket-shell-v8 · https://<LAN_IP>:8443 · SW active (controlled) · caches pocket-shell-v8
 ```
 
-If it does not show `SW active (controlled)` and `caches pocket-shell-v7`, refresh once and wait a couple seconds.
+If it does not show `SW active (controlled)` and `caches pocket-shell-v8`, refresh once and wait a couple seconds.
 
 ### 6. Download the model to iPhone Files, then load it from file
 
@@ -191,7 +191,7 @@ If it does not show `SW active (controlled)` and `caches pocket-shell-v7`, refre
 2. Open the **new** Home Screen icon (or the HTTPS page in Safari) while the laptop server is reachable.
 3. Tap **Download model to Files** (an ordinary link to `./model/pocket.bin`; the server sends `Content-Disposition: attachment; filename="pocket.bin"` and `application/octet-stream`). Let the ~103.7 MB download finish and save `pocket.bin` somewhere visible in the iPhone **Files** app, such as **On My iPhone → Downloads**. If Safari does not offer a save panel automatically, long-press the link and choose the download/save option offered by that iOS build.
 4. Back in POCKET, tap **Load from file** and pick `pocket.bin`. Wait for `Ready`; the diagnostic line should show `Load: path=file ...`.
-5. Optional convenience: the loader also writes the loaded model into IndexedDB (if it fits), so a later launch can try `Storage: Local (103.7 MB, 25 chunks)` automatically. The Files copy remains the independent backup.
+5. Load from file reads `pocket.bin` directly into Wasm memory and does **not** copy it into IndexedDB, so the evictable browser vault stays tiny (~1.5 MB shell cache only). The UI shows `Storage: File (103.7 MB, loaded from Files; IDB untouched)`. Use **Clear local model** if an older 103.7 MB IndexedDB copy from a previous build is still present.
 
 > **iOS 12.5.8 caveat:** iOS 12 Safari does not have the modern iOS 13+ Safari download manager. If a direct tap does not hand `pocket.bin` to Files, you must transfer the file to the iPhone another way (for example an app with Files integration / Finder or iTunes file sharing / a local transfer app) and then use **Load from file**. The HTML/JS/Wasm shell still comes from Service Worker Cache Storage on `https://<LAN_IP>:8443`; iOS does not let a Home Screen PWA run directly from a loose HTML file in Files.
 >
@@ -235,7 +235,7 @@ The GitHub Actions workflow runs the first three checks. Parity is artifact-gate
 
 - **Download model to Files** — ordinary attachment download of `./model/pocket.bin` so the model can be saved in the iPhone Files app.
 - **Clear local model** — wipes IndexedDB weights and resets loaded Wasm state so a fresh sync is required.
-- **Load from file** — reads `pocket.bin` from the Files app directly into Wasm memory (`path=file`) and also attempts to persist it to IDB for convenience.
+- **Load from file** — reads `pocket.bin` from the Files app directly into Wasm memory (`path=file`) without copying it to IndexedDB; uses Files as the durable model source.
 - **Reload app** — refreshes the page / updates the Service Worker registration.
 
 ---

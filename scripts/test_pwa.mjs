@@ -402,8 +402,8 @@ async function main() {
         assertEqual(App.MAX_SEQ_LEN, 256, "MAX_SEQ_LEN");
         assertEqual(App.DEFAULT_MAX_NEW_TOKENS, 128, "DEFAULT_MAX_NEW_TOKENS");
         assertEqual(App.EOS_TOKEN_ID, 2, "EOS_TOKEN_ID");
-        assertEqual(App.APP_VERSION, "v7", "APP_VERSION");
-        assertEqual(App.SHELL_CACHE_NAME, "pocket-shell-v7", "SHELL_CACHE_NAME");
+        assertEqual(App.APP_VERSION, "v8", "APP_VERSION");
+        assertEqual(App.SHELL_CACHE_NAME, "pocket-shell-v8", "SHELL_CACHE_NAME");
         assertEqual(typeof App.weightChecksum, "function", "weightChecksum");
         assertEqual(typeof App.formatLoadDiagnostic, "function", "formatLoadDiagnostic");
     });
@@ -987,8 +987,8 @@ async function main() {
         assert(html.indexOf('id="reload-app-button"') !== -1, "reload-app-button element");
         const source = readFileSync("web/app.js", "utf8");
         assert(source.indexOf("pumpWeightsResponse") === -1, "old IDB-only pump must be removed");
-        assert(source.indexOf('APP_VERSION = "v7"') !== -1, "APP_VERSION v7");
-        assert(source.indexOf('SHELL_CACHE_NAME = "pocket-shell-v7"') !== -1, "shell cache name");
+        assert(source.indexOf('APP_VERSION = "v8"') !== -1, "APP_VERSION v8");
+        assert(source.indexOf('SHELL_CACHE_NAME = "pocket-shell-v8"') !== -1, "shell cache name");
         assert(source.indexOf("SW disabled (need HTTPS)") !== -1, "runtime shows HTTP SW disabled warning");
         assert(source.indexOf("navigator.serviceWorker.controller") !== -1, "runtime shows SW controller state");
         const clearBlock = source.slice(
@@ -1014,6 +1014,13 @@ async function main() {
         );
         assert(downloadBlock.indexOf("loading || generating") !== -1, "download blocked while busy");
         assert(downloadBlock.indexOf("showMessage") !== -1, "download click shows save-to-Files hint");
+        const fileBranch = source.slice(
+            source.indexOf("if (options.file) {"),
+            source.indexOf("} else {", source.indexOf("if (options.file) {")),
+        );
+        assert(fileBranch.indexOf("loadWeightsFromFile") !== -1, "file load reads Files");
+        assert(fileBranch.indexOf("createWeightWriter") === -1, "file load must not copy model into IDB");
+        assert(source.indexOf('status: "file"') !== -1, "file storage state shown");
         const httpsServer = readFileSync("scripts/serve_lan_https.py", "utf8");
         assert(httpsServer.indexOf("Content-Disposition") !== -1, "HTTPS server attachment header");
         assert(httpsServer.indexOf("attachment; filename=") !== -1, "HTTPS server attachment filename");
@@ -1153,7 +1160,7 @@ async function main() {
         assert(shellList[1].indexOf("pocket.wasm") !== -1, "pocket.wasm must be cached");
         assert(shellList[1].indexOf("app.js") !== -1, "app.js must be cached");
         assert(shellList[1].indexOf("pocket.bin") === -1, "pocket.bin must NOT be in SHELL_FILES");
-        assert(/CACHE_NAME = "pocket-shell-v7"/.test(sw), "cache version bumped to v7");
+        assert(/CACHE_NAME = "pocket-shell-v8"/.test(sw), "cache version bumped to v8");
         assert(sw.indexOf('"' + App.SHELL_CACHE_NAME + '"') !== -1, "sw matches app shell cache name");
         assert(/index\.html/.test(sw), "index.html cached");
         assert(/\/pocket\.bin|slice\(-10\) === "pocket\.bin"/.test(sw), "pocket.bin bypass present");
